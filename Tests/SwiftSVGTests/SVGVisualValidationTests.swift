@@ -75,7 +75,7 @@ private struct SVGVisualRasterizer {
 	static func render(_ document: SVGDocument, width: Int, height: Int, options: SVGRenderOptions = SVGRenderOptions()) throws -> SVGVisualRaster {
 		#expect(width > 0)
 		#expect(height > 0)
-		let renderer = ImageRenderer(content: SVG(document, options: options).frame(width: CGFloat(width), height: CGFloat(height)))
+		let renderer = ImageRenderer(content: SVG(document, options: options).preservingOriginalColors().frame(width: CGFloat(width), height: CGFloat(height)))
 		renderer.scale = 1
 		let uiImage = try #require(renderer.uiImage)
 		let image = try #require(uiImage.cgImage)

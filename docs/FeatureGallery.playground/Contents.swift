@@ -21,11 +21,14 @@ struct FeatureExample {
 let duotoneLight = "#e5e7eb"
 let transformOriginalLight = "#d1d5db"
 let duotoneDark = "#111827"
-let galleryAssetVersion = "animation-gif"
+let galleryAssetVersion = "native-paint"
 let previewImageWidth = 144
 let videoPreviewSlugs: Set<String> = [
 	"animate",
 	"animate-transform",
+	"animate-motion",
+	"mpath",
+	"discard-animation",
 	"set-animation",
 ]
 
@@ -145,7 +148,7 @@ let containerExamples = [
 		</a>
 		"""
 	},
-	example("view-element", "<view>", "Document and Containers", .modelOnly, "Predefined views are parsed but are not drawable content.") {
+	example("view-element", "<view>", "Document and Containers", .rendered, "This preview shows the initial view. A local link can select the named viewport.") {
 		"""
 		<defs>
 			<view id="detail" viewBox="20 20 60 40"/>
@@ -240,7 +243,7 @@ let transformExamples = [
 	example("transform-skew-y", "skewY()", "Coordinate Systems and Transforms", .rendered, "Vertical skew transforms paint.") {
 		##"<rect x="34" y="22" width="52" height="36" fill="#d1d5db"/><rect x="34" y="22" width="52" height="36" transform="skewY(14)" fill="#111827"/>"##
 	},
-	example("vector-effect", "vector-effect", "Coordinate Systems and Transforms", .modelOnly, "Vector-effect is parsed but the renderer does not keep strokes non-scaling.") {
+	example("vector-effect", "vector-effect", "Coordinate Systems and Transforms", .rendered, "The stroke stays eight units wide after vertical scaling.") {
 		##"<path d="M24 40 H96" transform="scale(1 2)" vector-effect="non-scaling-stroke" stroke="#ef4444" stroke-width="8" stroke-linecap="round"/>"##
 	},
 ]
@@ -312,7 +315,7 @@ let paintExamples = [
 	example("paint-current-color", "currentColor", "Painting", .rendered, "currentColor resolves into fill or stroke paint.") {
 		##"<g color="#2563eb"><circle cx="46" cy="40" r="22" fill="currentColor"/><path d="M74 24 L96 56" stroke="currentColor" stroke-width="8" stroke-linecap="round"/></g>"##
 	},
-	example("paint-rendering-hints", "rendering hints", "Painting", .modelOnly, "Color, shape, text, and image rendering hints are parsed but do not change native output.") {
+	example("paint-rendering-hints", "rendering hints", "Painting", .rendered, "The rectangle uses crispEdges. Text and image hints need their own examples.") {
 		##"<rect x="24" y="18" width="72" height="44" rx="10" fill="#e2e8f0" stroke="#64748b" stroke-width="4" color-rendering="optimizeQuality" shape-rendering="crispEdges" text-rendering="geometricPrecision" image-rendering="pixelated"/>"##
 	},
 ]
@@ -387,46 +390,46 @@ let clipMaskExamples = [
 ]
 
 let filterExamples = [
-	filterExample("filter-element", "<filter>", "filter=\"url(...)\" is parsed but no filter graph is applied.", ##"<feGaussianBlur stdDeviation="4"/>"##),
-	filterExample("filter-units", "filterUnits", "Filter coordinate units are parsed but not applied.", ##"<feOffset dx="8" dy="8"/>"##),
-	filterExample("primitive-units", "primitiveUnits", "Primitive coordinate units are parsed but not applied.", ##"<feOffset dx="8" dy="8"/>"##),
-	filterExample("fe-gaussian-blur", "<feGaussianBlur>", "Blur primitives are model-only today.", ##"<feGaussianBlur stdDeviation="5"/>"##),
-	filterExample("fe-drop-shadow", "<feDropShadow>", "Drop shadows are parsed but not rendered.", ##"<feDropShadow dx="0" dy="8" stdDeviation="4" flood-color="#0f172a" flood-opacity="0.35"/>"##),
-	filterExample("fe-blend", "<feBlend>", "Blend primitives are preserved but skipped.", ##"<feBlend mode="multiply"/>"##),
-	filterExample("fe-color-matrix", "<feColorMatrix>", "Color matrix primitives are preserved but skipped.", ##"<feColorMatrix type="saturate" values="0"/>"##),
-	filterExample("fe-component-transfer", "<feComponentTransfer>", "Component transfer primitives are preserved but skipped.", ##"<feComponentTransfer><feFuncA type="table" tableValues="0 1"/></feComponentTransfer>"##),
-	filterExample("fe-func-r", "<feFuncR>", "Red channel transfer functions are model-only.", ##"<feComponentTransfer><feFuncR type="linear" slope="0.2"/></feComponentTransfer>"##),
-	filterExample("fe-func-g", "<feFuncG>", "Green channel transfer functions are model-only.", ##"<feComponentTransfer><feFuncG type="linear" slope="0.2"/></feComponentTransfer>"##),
-	filterExample("fe-func-b", "<feFuncB>", "Blue channel transfer functions are model-only.", ##"<feComponentTransfer><feFuncB type="linear" slope="0.2"/></feComponentTransfer>"##),
-	filterExample("fe-func-a", "<feFuncA>", "Alpha channel transfer functions are model-only.", ##"<feComponentTransfer><feFuncA type="table" tableValues="0.2 1"/></feComponentTransfer>"##),
-	filterExample("fe-composite", "<feComposite>", "Composite primitives are preserved but skipped.", ##"<feComposite operator="xor"/>"##),
-	filterExample("fe-convolve-matrix", "<feConvolveMatrix>", "Convolution primitives are model-only.", ##"<feConvolveMatrix order="3" kernelMatrix="0 -1 0 -1 5 -1 0 -1 0"/>"##),
-	filterExample("fe-diffuse-lighting", "<feDiffuseLighting>", "Diffuse lighting primitives are model-only.", ##"<feDiffuseLighting surfaceScale="2"><feDistantLight azimuth="45" elevation="60"/></feDiffuseLighting>"##),
-	filterExample("fe-displacement-map", "<feDisplacementMap>", "Displacement map primitives are model-only.", ##"<feDisplacementMap scale="12" xChannelSelector="R" yChannelSelector="G"/>"##),
-	filterExample("fe-distant-light", "<feDistantLight>", "Distant light data is parsed inside lighting filters only.", ##"<feDiffuseLighting><feDistantLight azimuth="45" elevation="60"/></feDiffuseLighting>"##),
-	filterExample("fe-flood", "<feFlood>", "Flood primitives are preserved but not rendered.", ##"<feFlood flood-color="#f97316" flood-opacity="0.5"/>"##),
-	filterExample("fe-image", "<feImage>", "Filter image primitives are model-only.", ##"<feImage href="#source"/>"##),
-	filterExample("fe-merge", "<feMerge>", "Merge primitives are preserved but skipped.", ##"<feMerge><feMergeNode in="SourceGraphic"/></feMerge>"##),
-	filterExample("fe-merge-node", "<feMergeNode>", "Merge node ordering is model-only.", ##"<feMerge><feMergeNode in="SourceGraphic"/></feMerge>"##),
-	filterExample("fe-morphology", "<feMorphology>", "Morphology primitives are preserved but skipped.", ##"<feMorphology operator="dilate" radius="3"/>"##),
-	filterExample("fe-offset", "<feOffset>", "Offset primitives are preserved but skipped.", ##"<feOffset dx="8" dy="8"/>"##),
-	filterExample("fe-point-light", "<fePointLight>", "Point light data is parsed inside lighting filters only.", ##"<feDiffuseLighting><fePointLight x="40" y="20" z="80"/></feDiffuseLighting>"##),
-	filterExample("fe-specular-lighting", "<feSpecularLighting>", "Specular lighting primitives are model-only.", ##"<feSpecularLighting surfaceScale="2"><fePointLight x="40" y="20" z="80"/></feSpecularLighting>"##),
-	filterExample("fe-spot-light", "<feSpotLight>", "Spot light data is parsed inside lighting filters only.", ##"<feSpecularLighting><feSpotLight x="40" y="20" z="80" pointsAtX="60" pointsAtY="40"/></feSpecularLighting>"##),
-	filterExample("fe-tile", "<feTile>", "Tile primitives are model-only.", ##"<feTile/>"##),
-	filterExample("fe-turbulence", "<feTurbulence>", "Turbulence primitives are model-only.", ##"<feTurbulence baseFrequency="0.05" numOctaves="2"/>"##),
+	filterExample("filter-element", "<filter>", status: .rendered, "A local filter blurs the source shape.", ##"<feGaussianBlur stdDeviation="4"/>"##),
+	filterExample("filter-units", "filterUnits", status: .rendered, "The filter region follows the shape’s bounding box.", ##"<feOffset dx="8" dy="8"/>"##),
+	filterExample("primitive-units", "primitiveUnits", status: .rendered, "The offset uses the document’s user units.", ##"<feOffset dx="8" dy="8"/>"##),
+	filterExample("fe-gaussian-blur", "<feGaussianBlur>", status: .rendered, "Both axes use a standard deviation of five user units.", ##"<feGaussianBlur stdDeviation="5"/>"##),
+	filterExample("fe-drop-shadow", "<feDropShadow>", status: .rendered, "A blurred, offset shadow appears behind the source.", ##"<feDropShadow dx="0" dy="8" stdDeviation="4" flood-color="#0f172a" flood-opacity="0.35"/>"##),
+	filterExample("fe-blend", "<feBlend>", status: .rendered, "Multiply combines the two input colors.", ##"<feBlend mode="multiply"/>"##),
+	filterExample("fe-color-matrix", "<feColorMatrix>", status: .rendered, "Zero saturation removes the source color.", ##"<feColorMatrix type="saturate" values="0"/>"##),
+	filterExample("fe-component-transfer", "<feComponentTransfer>", status: .rendered, "The alpha table remaps opacity.", ##"<feComponentTransfer><feFuncA type="table" tableValues="0 1"/></feComponentTransfer>"##),
+	filterExample("fe-func-r", "<feFuncR>", status: .rendered, "The linear function scales the red channel.", ##"<feComponentTransfer><feFuncR type="linear" slope="0.2"/></feComponentTransfer>"##),
+	filterExample("fe-func-g", "<feFuncG>", status: .rendered, "The linear function scales the green channel.", ##"<feComponentTransfer><feFuncG type="linear" slope="0.2"/></feComponentTransfer>"##),
+	filterExample("fe-func-b", "<feFuncB>", status: .rendered, "The linear function scales the blue channel.", ##"<feComponentTransfer><feFuncB type="linear" slope="0.2"/></feComponentTransfer>"##),
+	filterExample("fe-func-a", "<feFuncA>", status: .rendered, "The table remaps transparent and opaque endpoints.", ##"<feComponentTransfer><feFuncA type="table" tableValues="0.2 1"/></feComponentTransfer>"##),
+	filterExample("fe-composite", "<feComposite>", status: .rendered, "XOR keeps areas where only one input contributes.", ##"<feComposite operator="xor"/>"##),
+	filterExample("fe-convolve-matrix", "<feConvolveMatrix>", status: .rendered, "A three-by-three kernel sharpens the shape’s edges.", ##"<feConvolveMatrix order="3" kernelMatrix="0 -1 0 -1 5 -1 0 -1 0"/>"##),
+	filterExample("fe-diffuse-lighting", "<feDiffuseLighting>", status: .rendered, "The source alpha defines the illuminated surface.", ##"<feDiffuseLighting surfaceScale="2"><feDistantLight azimuth="45" elevation="60"/></feDiffuseLighting>"##),
+	filterExample("fe-displacement-map", "<feDisplacementMap>", status: .rendered, "The red and green channels shift sample coordinates.", ##"<feDisplacementMap scale="12" xChannelSelector="R" yChannelSelector="G"/>"##),
+	filterExample("fe-distant-light", "<feDistantLight>", status: .rendered, "Azimuth and elevation set a parallel light direction.", ##"<feDiffuseLighting><feDistantLight azimuth="45" elevation="60"/></feDiffuseLighting>"##),
+	filterExample("fe-flood", "<feFlood>", status: .rendered, "A translucent orange fills the filter region.", ##"<feFlood flood-color="#f97316" flood-opacity="0.5"/>"##),
+	filterExample("fe-image", "<feImage>", status: .rendered, "The local reference draws the original shape without recursing.", ##"<feImage href="#source"/>"##),
+	filterExample("fe-merge", "<feMerge>", status: .rendered, "The merge draws its input layers in document order.", ##"<feMerge><feMergeNode in="SourceGraphic"/></feMerge>"##),
+	filterExample("fe-merge-node", "<feMergeNode>", status: .rendered, "This node selects SourceGraphic for the merge.", ##"<feMerge><feMergeNode in="SourceGraphic"/></feMerge>"##),
+	filterExample("fe-morphology", "<feMorphology>", status: .rendered, "Dilation expands the shape by three units.", ##"<feMorphology operator="dilate" radius="3"/>"##),
+	filterExample("fe-offset", "<feOffset>", status: .rendered, "The shape moves eight units right and down.", ##"<feOffset dx="8" dy="8"/>"##),
+	filterExample("fe-point-light", "<fePointLight>", status: .rendered, "A light above the surface illuminates the source.", ##"<feDiffuseLighting><fePointLight x="40" y="20" z="80"/></feDiffuseLighting>"##),
+	filterExample("fe-specular-lighting", "<feSpecularLighting>", status: .rendered, "The point light produces a specular highlight.", ##"<feSpecularLighting surfaceScale="2"><fePointLight x="40" y="20" z="80"/></feSpecularLighting>"##),
+	filterExample("fe-spot-light", "<feSpotLight>", status: .rendered, "The light points toward the specified location.", ##"<feSpecularLighting><feSpotLight x="40" y="20" z="80" pointsAtX="60" pointsAtY="40"/></feSpecularLighting>"##),
+	filterExample("fe-tile", "<feTile>", status: .rendered, "The primitive repeats the input over the filter region.", ##"<feTile/>"##),
+	filterExample("fe-turbulence", "<feTurbulence>", status: .rendered, "Two octaves of noise generate the texture.", ##"<feTurbulence baseFrequency="0.05" numOctaves="2"/>"##),
 ]
 
 let textExamples = [
-	textExample("text-element", "<text>", status: .rendered, "Plain text elements render as native SwiftUI text runs.", ##"<text x="60" y="42" text-anchor="middle" font-size="24" fill="#0f172a">SVG</text>"##),
+	textExample("text-element", "<text>", status: .rendered, "Core Text shapes the glyphs for native drawing.", ##"<text x="60" y="42" text-anchor="middle" font-size="24" fill="#0f172a">SVG</text>"##),
 	textExample("text-tspan", "<tspan>", status: .rendered, "Text spans render with inherited and overridden paint.", ##"<text x="28" y="42" font-size="20" fill="#0f172a">A<tspan fill="#f97316">B</tspan></text>"##),
-	textExample("text-path", "<textPath>", "TextPath references are parsed but text layout along paths is not painted.", ##"<defs><path id="wave" d="M16 50 C40 18 80 62 104 30"/></defs><path d="M16 50 C40 18 80 62 104 30" fill="none" stroke="#cbd5e1" stroke-width="4"/><text font-size="15"><textPath href="#wave">textPath</textPath></text>"##),
-	textExample("text-positioning", "text x/y/dx/dy", "Per-glyph text positioning lists are parsed but not painted.", ##"<text x="20 48" y="36" dx="0 8" dy="0 10" font-size="20">AB</text>"##),
-	textExample("text-rotate", "text rotate", "Per-glyph text rotation is parsed but not painted.", ##"<text x="32" y="44" rotate="-12 12" font-size="20">rot</text>"##),
+	textExample("text-path", "<textPath>", status: .rendered, "The text follows the local cubic path.", ##"<defs><path id="wave" d="M16 50 C40 18 80 62 104 30"/></defs><path d="M16 50 C40 18 80 62 104 30" fill="none" stroke="#cbd5e1" stroke-width="4"/><text font-size="15"><textPath href="#wave">textPath</textPath></text>"##),
+	textExample("text-positioning", "text x/y/dx/dy", status: .rendered, "Coordinate lists position individual characters.", ##"<text x="20 48" y="36" dx="0 8" dy="0 10" font-size="20">AB</text>"##),
+	textExample("text-rotate", "text rotate", status: .rendered, "Each character rotates around its own origin.", ##"<text x="32" y="44" rotate="-12 12" font-size="20">rot</text>"##),
 	textExample("text-anchor", "text-anchor", status: .rendered, "Start, middle, and end anchoring affect native text runs.", ##"<text x="60" y="42" text-anchor="middle" font-size="20">anchor</text>"##),
-	textExample("dominant-baseline", "dominant-baseline", "Dominant baseline is parsed but not painted.", ##"<text x="60" y="40" dominant-baseline="middle" text-anchor="middle" font-size="20">base</text>"##),
-	textExample("alignment-baseline", "alignment-baseline", "Alignment baseline is parsed but not painted.", ##"<text x="60" y="40" alignment-baseline="middle" text-anchor="middle" font-size="20">base</text>"##),
-	textExample("white-space", "white-space", status: .rendered, "Preserved whitespace is passed through to native text drawing.", ##"<text x="24" y="42" white-space="pre" font-size="20">A  B</text>"##),
+	textExample("dominant-baseline", "dominant-baseline", status: .rendered, "The middle baseline uses the font’s x-height.", ##"<text x="60" y="40" dominant-baseline="middle" text-anchor="middle" font-size="20">base</text>"##),
+	textExample("alignment-baseline", "alignment-baseline", status: .rendered, "Baseline alignment depends on the span and parent.", ##"<text x="60" y="40" alignment-baseline="middle" text-anchor="middle" font-size="20">base</text>"##),
+	textExample("white-space", "white-space", status: .rendered, "Preserved spaces separate the two letters.", ##"<text x="24" y="42" white-space="pre" font-size="20">A  B</text>"##),
 ]
 
 let reuseAndMarkerExamples = [
@@ -460,7 +463,7 @@ let reuseAndMarkerExamples = [
 ]
 
 let embeddedAndDynamicExamples = [
-	example("foreign-object", "<foreignObject>", "Embedded and Dynamic SVG", .partial, "The container's SVG children can render; embedded HTML is not painted.") {
+	example("foreign-object", "<foreignObject>", "Embedded and Dynamic SVG", .rendered, "An inert XHTML text block shares the viewport with nested SVG.") {
 		"""
 		<foreignObject x="18" y="12" width="84" height="56">
 			<body xmlns="http://www.w3.org/1999/xhtml">
@@ -476,7 +479,7 @@ let embeddedAndDynamicExamples = [
 	example("animate", "<animate>", "Embedded and Dynamic SVG", .rendered, "Clock-based numeric animate values render on the native timeline.") {
 		##"<circle cx="60" cy="40" r="28" fill="#d1d5db"/><circle cx="60" cy="40" r="12" fill="#22c55e"><animate attributeName="r" values="12;28;12" dur="2s" repeatCount="indefinite"/></circle>"##
 	},
-	example("animate-motion", "<animateMotion>", "Embedded and Dynamic SVG", .staticOnly, "Motion animation is parsed but not executed.") {
+	example("animate-motion", "<animateMotion>", "Embedded and Dynamic SVG", .rendered, "The circle’s base position puts most of its motion below this crop.") {
 		##"<path id="motion" d="M20 56 C42 18 78 62 100 24" fill="none" stroke="#cbd5e1" stroke-width="4"/><circle cx="20" cy="56" r="9" fill="#f97316"><animateMotion dur="2s"><mpath href="#motion"/></animateMotion></circle>"##
 	},
 	example("animate-transform", "<animateTransform>", "Embedded and Dynamic SVG", .rendered, "Clock-based transform animation renders for common transform types.") {
@@ -485,16 +488,16 @@ let embeddedAndDynamicExamples = [
 	example("set-animation", "<set>", "Embedded and Dynamic SVG", .rendered, "Set animation applies active presentation values at clock begin times.") {
 		##"<rect x="28" y="20" width="64" height="40" rx="12" fill="#a855f7"><set attributeName="fill" to="#22c55e" begin="1s"/></rect>"##
 	},
-	example("discard-animation", "<discard>", "Embedded and Dynamic SVG", .staticOnly, "Discard elements are parsed but do not remove rendered content.") {
+	example("discard-animation", "<discard>", "Embedded and Dynamic SVG", .rendered, "The native timeline removes the circle after one second. Chromium keeps it.") {
 		##"<circle cx="60" cy="40" r="24" fill="#ef4444"><discard begin="1s"/></circle>"##
 	},
-	example("mpath", "<mpath>", "Embedded and Dynamic SVG", .staticOnly, "Motion path references are parsed but not animated.") {
+	example("mpath", "<mpath>", "Embedded and Dynamic SVG", .rendered, "A referenced curve supplies the offset. The circle enters near the end.") {
 		##"<path id="motion" d="M20 56 C42 18 78 62 100 24" fill="none" stroke="#cbd5e1" stroke-width="4"/><circle cx="20" cy="56" r="9" fill="#f97316"><animateMotion dur="2s"><mpath href="#motion"/></animateMotion></circle>"##
 	},
 ]
 
-func filterExample(_ slug: String, _ title: String, _ note: String, _ primitive: String) -> FeatureExample {
-	example(slug, title, "Filters", .modelOnly, note) {
+func filterExample(_ slug: String, _ title: String, status rendererStatus: RendererStatus = .modelOnly, _ note: String, _ primitive: String) -> FeatureExample {
+	example(slug, title, "Filters", rendererStatus, note) {
 		"""
 		<defs>
 			<filter id="f" x="-40%" y="-40%" width="180%" height="180%" filterUnits="objectBoundingBox" primitiveUnits="userSpaceOnUse">
@@ -649,7 +652,7 @@ enum FeatureGalleryRenderer {
 		var markdown = """
 		# SVG View Visual Feature Matrix
 
-		Generated by `docs/FeatureGallery.playground/Contents.swift`. Each SVG is parsed by `swg` and rendered through the public `SVG` SwiftUI view; dynamic animation examples also include GIF previews linked to MP4 loops.
+		Generated by `docs/FeatureGallery.playground/Contents.swift`. SwiftSVG renders these examples through its public `SVG` view. Animated previews link to MP4 loops. The notes describe each example’s scope.
 
 		"""
 		var currentCategory: String?
@@ -787,10 +790,15 @@ enum FeatureGalleryRenderer {
 			throw FeatureGalleryError.invalidRenderedVideo(mp4URL)
 		}
 		writer.add(input)
-		writer.startWriting()
+		guard writer.startWriting() else { throw FeatureGalleryError.invalidRenderedVideo(mp4URL) }
 		writer.startSession(atSourceTime: .zero)
 		for frame in 0..<frameCount {
+			let deadline = ContinuousClock.now.advanced(by: .seconds(30))
 			while !input.isReadyForMoreMediaData {
+				guard writer.status == .writing, ContinuousClock.now < deadline else {
+					writer.cancelWriting()
+					throw FeatureGalleryError.invalidRenderedVideo(mp4URL)
+				}
 				Thread.sleep(forTimeInterval: 0.001)
 			}
 			let animationTime = Double(frame) / Double(frameRate)
@@ -807,8 +815,7 @@ enum FeatureGalleryRenderer {
 		writer.finishWriting {
 			group.leave()
 		}
-		group.wait()
-		guard writer.status == .completed else {
+		guard group.wait(timeout: .now() + 30) == .success, writer.status == .completed else {
 			throw FeatureGalleryError.invalidRenderedVideo(mp4URL)
 		}
 	}
@@ -847,7 +854,12 @@ enum FeatureGalleryRenderer {
 	@MainActor
 	private static func renderImage(_ document: SVGDocument, width: Int, height: Int, animationTime: TimeInterval?) throws -> CGImage {
 		let options = SVGRenderOptions(animationTime: animationTime)
-		let renderer = ImageRenderer(content: SVG(document, options: options).frame(width: CGFloat(width), height: CGFloat(height)))
+		let view = SVG(document, options: options).preservingOriginalColors()
+			.frame(width: CGFloat(width), height: CGFloat(height))
+			.environment(\.colorScheme, .light)
+			.environment(\.locale, Locale(identifier: "en_US"))
+			.environment(\.displayScale, 1)
+		let renderer = ImageRenderer(content: view)
 		renderer.scale = 1
 		guard let image = renderer.cgImage else {
 			throw FeatureGalleryError.renderingFailed("image")
@@ -926,4 +938,4 @@ let inferredPackageRoot = URL(fileURLWithPath: #filePath)
 	.deletingLastPathComponent()
 let packageRoot = explicitPackageRoot ?? inferredPackageRoot
 
-try await FeatureGalleryRenderer.renderAll(examples: featureExamples, packageRoot: packageRoot, pngDirectory: explicitPNGDirectory)
+try FeatureGalleryRenderer.renderAll(examples: featureExamples, packageRoot: packageRoot, pngDirectory: explicitPNGDirectory)

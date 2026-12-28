@@ -9,7 +9,7 @@ let package = Package(
 		.library(name: "SwiftSVG", targets: ["SwiftSVG"]),
 	],
 	targets: [
-		.target(name: "SwiftSVG"),
+		.target(name: "SwiftSVG", resources: [.copy("Resources/Chromium")]),
 		.testTarget(
 			name: "SwiftSVGTests",
 			dependencies: ["SwiftSVG"],

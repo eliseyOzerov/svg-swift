@@ -7,6 +7,14 @@ public enum SVGPathDataParser {
 	}
 
 	public static func parseCommands(_ data: String) -> [PathCommand] {
+		build(data, for: .model).commands
+	}
+
+	fileprivate enum Purpose {
+		case model, paint, markers
+	}
+
+	fileprivate static func build(_ data: String, for purpose: Purpose) -> PathCommandBuilder {
 		var builder = PathCommandBuilder()
 		let tokens = tokenize(data)
 		var index = 0
@@ -37,6 +45,7 @@ public enum SVGPathDataParser {
 		}
 
 		while index < tokens.count {
+			let previousIndex = index
 			if case .invalid = tokens[index] {
 				break
 			}
@@ -46,6 +55,7 @@ public enum SVGPathDataParser {
 				command = value
 				index += 1
 			} else {
+				guard lastCommand != " ", lastCommand != "Z", lastCommand != "z" else { break }
 				command = lastCommand
 			}
 
@@ -130,16 +140,20 @@ public enum SVGPathDataParser {
 				guard let rx = nextNumber(), let ry = nextNumber(), let rotation = nextNumber(),
 					  let largeArc = nextFlag(), let sweep = nextFlag(), let end = nextPoint() else { break }
 				let absoluteEnd = isRelative ? current + end : end
-				addArc(
-					to: &builder,
-					from: current,
-					to: absoluteEnd,
-					rx: abs(rx),
-					ry: abs(ry),
-					xRotation: rotation,
-					largeArc: largeArc,
-					sweep: sweep
-				)
+				let first = builder.commands.count
+				if purpose != .paint || !builder.appendDeviceArc(from: current, to: absoluteEnd, rx: abs(rx),
+					ry: abs(ry), rotation: rotation, large: largeArc, sweep: sweep) {
+					addArc(to: &builder, from: current, to: absoluteEnd, rx: abs(rx), ry: abs(ry),
+						   xRotation: rotation, largeArc: largeArc, sweep: sweep)
+				}
+				// Interior Bézier seams are not SVG vertices. Keep the end
+				// tangents of one arc together for marker placement only.
+				if purpose == .markers, builder.commands.count > first,
+					case .cubic(_, let start, _) = builder.commands[first],
+					case .cubic(_, _, let end) = builder.commands.last {
+					builder.commands.removeSubrange(first...)
+					builder.cubic(to: absoluteEnd, control1: start, control2: end)
+				}
 				current = absoluteEnd
 				lastCubicControlPoint = nil
 				lastQuadraticControlPoint = nil
@@ -154,10 +168,11 @@ public enum SVGPathDataParser {
 				break
 			}
 
+			guard index > previousIndex else { break }
 			lastCommand = command
 		}
 
-		return builder.commands
+		return builder
 	}
 
 	public static func serialize(_ path: Path, precision: Int = 3) -> String {
@@ -335,7 +350,9 @@ public enum SVGPathDataParser {
 		for segment in 0..<segmentCount {
 			let angle1 = theta1 + Double(segment) * segmentAngle
 			let angle2 = angle1 + segmentAngle
-			let alpha = sin(segmentAngle) * (sqrt(4 + 3 * pow(tan(segmentAngle / 2), 2)) - 1) / 3
+			// Match the ellipse at both endpoints and the midpoint.
+			// Scale the endpoint tangents before mapping the unit arc.
+			let alpha = (4.0 / 3.0) * tan(segmentAngle / 4)
 			let cos1 = cos(angle1)
 			let sin1 = sin(angle1)
 			let cos2 = cos(angle2)
@@ -450,7 +467,7 @@ public enum SVGPathDataParser {
 					}
 				}
 
-				guard let value = Double(number) else {
+				guard let value = Double(number), value.isFinite else {
 					tokens.append(.invalid)
 					return tokens
 				}
@@ -473,6 +490,23 @@ public extension Path {
 
 	func svgPathData(precision: Int = 3) -> String {
 		SVGPathDataParser.serialize(self, precision: precision)
+	}
+}
+
+extension SVGPathData {
+	/// Keep the SVG endpoint parametrization long enough to construct
+	/// exact rational quadratics. Public editable paths remain cubics.
+	var devicePath: SVGDevicePath? {
+		guard d.contains("A") || d.contains("a") else { return nil }
+		let path = SVGPathDataParser.build(d, for: .paint)
+		return SVGDevicePath(commands: path.commands, weights: path.weights)
+	}
+
+	/// Only for marker directions. Painting keeps every arc subdivision.
+	var arcMarkerPath: Path? {
+		guard attributes.markerStart != .none || attributes.markerMid != .none || attributes.markerEnd != .none,
+			d.contains("A") || d.contains("a") else { return nil }
+		return Path(commands: SVGPathDataParser.build(d, for: .markers).commands)
 	}
 }
 
@@ -594,7 +628,8 @@ public extension SVGPolygonData {
 	}
 }
 
-private struct PathCommandBuilder {
+fileprivate struct PathCommandBuilder {
+	var weights: [Int: Float] = [:]
 	var commands: [PathCommand] = []
 
 	mutating func move(to point: Point) {
@@ -615,5 +650,18 @@ private struct PathCommandBuilder {
 
 	mutating func close() {
 		commands.append(.close)
+	}
+}
+
+private extension PathCommandBuilder {
+	mutating func appendDeviceArc(from start: Point, to end: Point, rx: Double, ry: Double,
+								  rotation: Double, large: Bool, sweep: Bool) -> Bool {
+		guard let segments = SVGDevicePath.arc(from: start, to: end, rx: rx, ry: ry,
+			rotation: rotation, large: large, sweep: sweep) else { return false }
+		for segment in segments {
+			weights[commands.count] = segment.weight
+			quad(to: segment.end, control: segment.control)
+		}
+		return true
 	}
 }

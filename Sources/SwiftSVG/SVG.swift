@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Foundation
 import SwiftUI
 #if canImport(UIKit)
@@ -13,10 +14,15 @@ public struct SVG: View {
 	@State private var loadedDocument: SVGDocument?
 	@State private var loadedSourceID: String?
 	@State private var animationStartDate = Date()
+	@State private var selectedView: SVGViewData?
+	@State private var playback = SVGEventPlayback()
+	@Environment(\.openURL) private var openURL
 
 	private var initialDocument: SVGDocument?
 	private var usesBoundDocument: Bool
 	private var loadSource: SVGLoadSource?
+	var eventHandlers = [SVGEventHandler]()
+	var linkHandler: (@MainActor (SVGLinkRequest) -> Void)?
 
 	/// Rendering and layout options applied to the document.
 	public var options: SVGRenderOptions
@@ -156,6 +162,9 @@ public struct SVG: View {
 				SwiftUI.Color.clear
 			}
 		}
+		.onChange(of: options.animationsEnabled ? renderDocument : nil) {
+			playback.reset(for: options.animationsEnabled ? renderDocument : nil)
+		}
 		.task(id: loadTaskID) {
 			await loadSourceIfNeeded()
 		}
@@ -187,21 +196,77 @@ public struct SVG: View {
 	}
 
 	@ViewBuilder private func render(_ document: SVGDocument) -> some View {
-		if options.animationsEnabled, options.animationTime == nil, !document.animations.isEmpty {
-			TimelineView(.animation) { timeline in
-				render(document, animationTime: timeline.date.timeIntervalSince(animationStartDate))
+		let plan = options.animationsEnabled && !document.animations.isEmpty ? playback.plan(for: document) : nil
+		if let plan, options.animationTime == nil {
+			// A drawing waiting only for input needs no display ticks. The
+			// first tick after input may still carry the previous frame date.
+			TimelineView(.animation(paused: plan.windows.allSatisfy(\.isEmpty))) { timeline in
+				let now = max(plan.latestInput, timeline.date.timeIntervalSince(animationStartDate))
+				render(document, animationTime: now, plan: plan)
 			}
 		} else {
-			render(document, animationTime: options.animationTime)
+			render(document, animationTime: options.animationTime, plan: plan)
 		}
 	}
 
-	@ViewBuilder private func render(_ document: SVGDocument, animationTime: TimeInterval?) -> some View {
+	@ViewBuilder private func render(_ document: SVGDocument, animationTime: TimeInterval?, plan: SVGAnimationPlan?) -> some View {
+		let visibleDocument = applyingSelectedView(to: document)
+		let time = options.animationsEnabled ? animationTime : nil
+		let interests = inputInterests(plan)
+		let frame = !eventHandlers.isEmpty && plan != nil ? time.map {
+			SVGEventPlayback.Frame(time: max(0, $0), revision: playback.revision, document: document)
+		} : nil
 		Canvas { context, size in
-			let renderer = SVGCanvasRenderer(document: document, size: size, options: options, animationTime: options.animationsEnabled ? animationTime : nil)
+			let renderer = SVGCanvasRenderer(document: visibleDocument, size: size, options: options, animationTime: time, animationPlan: plan)
 			renderer.render(in: &context)
 		}
+		.onChange(of: frame, initial: true) {
+			guard let frame, let plan else { return }
+			for event in playback.advance(to: frame.time, document: document, plan: plan) {
+				for handler in eventHandlers { handler(event) }
+			}
+		}
+		.overlay {
+			if visibleDocument.needsInteraction || !interests.isEmpty {
+				GeometryReader { proxy in
+					let renderer = SVGCanvasRenderer(document: visibleDocument, size: proxy.size, options: options, animationTime: time, animationPlan: plan)
+					SVGInteractionBridge(scene: renderer.interactionScene(interests: interests), input: { input in
+						let now = max(0, options.animationTime ?? Date().timeIntervalSince(animationStartDate))
+						let event = input.event(at: now)
+						if let plan { playback.record(event, document: document, plan: plan) }
+						for handler in eventHandlers { handler(event) }
+					}) { request in
+						let url = request.url
+						if url.scheme == nil, let id = url.fragment, let view = document.defs.views[id] {
+							selectedView = view
+						} else if let linkHandler {
+							linkHandler(request)
+						} else {
+							openURL(url)
+						}
+					}
+					// Suppress the placeholder ImageRenderer draws for platform
+					// views. Leave the hit and accessibility surfaces at full
+					// opacity so the live control remains interactive.
+					.colorMultiply(SwiftUI.Color.clear)
+				}
+			}
+		}
 		.aspectRatio(document.viewBox.aspectRatio, contentMode: options.contentMode)
+	}
+
+	private func inputInterests(_ plan: SVGAnimationPlan?) -> SVGEventInterests {
+		var interests = plan?.interests ?? SVGEventInterests()
+		interests.include(eventHandlers)
+		return interests
+	}
+
+	private func applyingSelectedView(to document: SVGDocument) -> SVGDocument {
+		guard let selectedView, document.defs.views[selectedView.id] == selectedView else { return document }
+		var result = document
+		if let box = selectedView.viewBox { result.viewBox = box }
+		if let aspect = selectedView.preserveAspectRatio { result.preserveAspectRatio = aspect }
+		return result
 	}
 
 	@MainActor private func loadSourceIfNeeded() async {
@@ -377,45 +442,115 @@ enum SVGBundleResource {
 	}
 }
 
-private struct SVGCanvasRenderer {
+struct SVGCanvasRenderer {
 	var document: SVGDocument
 	var size: CGSize
 	var options: SVGRenderOptions
 	var animationTime: TimeInterval?
+	var animationPlan: SVGAnimationPlan?
+	var animationTimeline: SVGAnimationTimeline? {
+		animationTime.map { SVGAnimationTimeline(document: document, time: $0, plan: animationPlan) }
+	}
 
-	func render(in context: inout GraphicsContext) {
-		guard size.width > 0, size.height > 0 else { return }
-		guard let transform = (options.preserveAspectRatio ?? document.preserveAspectRatio).viewBoxTransform(
+	var activeReferences: Set<String> = []
+	var instanceBudget = 65_536
+	var checkedUse = false
+	var markerHost: SVGPaintAttributes?
+	// Bounds in the enclosing Canvas, before the document viewBox transform.
+	private(set) var canvasViewport: CGRect = .zero
+
+	/// Track the active branch so a recursive resource stops at its back
+	/// edge, while a later sibling may still use the same resource.
+	private func following(_ id: String, copies: Int = 1) -> Self? {
+		guard activeReferences.count < 32, !activeReferences.contains(id),
+			  copies > 0, copies <= instanceBudget else { return nil }
+		var child = self
+		child.activeReferences.insert(id)
+		child.instanceBudget /= copies
+		child.checkedUse = false
+		return child
+	}
+
+	func followingUse(_ id: String) -> Self? {
+		guard var child = following(id) else { return nil }
+		if !checkedUse {
+			var expansion = SVGUseExpansion(defs: document.defs, limit: instanceBudget)
+			guard expansion.accepts(id) else { return nil }
+		}
+		child.checkedUse = true
+		return child
+	}
+
+	var rootTransform: Transform? {
+		guard size.width > 0, size.height > 0 else { return nil }
+		return (options.preserveAspectRatio ?? document.preserveAspectRatio).viewBoxTransform(
 			from: document.viewBox,
 			to: Rect(x: 0, y: 0, width: size.width, height: size.height)
-		) else { return }
+		)
+	}
 
-		context.drawLayer { layer in
+	func render(in context: inout GraphicsContext) {
+		guard let transform = rootTransform else { return }
+
+		guard document.rootAttributes.canRenderChildren else { return }
+		var renderer = self
+		renderer.canvasViewport = CGRect(origin: .zero, size: size)
+			.intersection(context.clipBoundingRect).applying(context.transform)
+		var canvas = context
+		canvas.opacity *= options.opacity * document.rootAttributes.opacity
+		if let clip = document.rootAttributes.viewportClip {
+			renderer.clipViewport(clip.rect(in: size), in: &canvas)
+		}
+		guard !renderer.canvasViewport.isEmpty else { return }
+		canvas.drawLayer { layer in
 			layer.concatenate(transform.cgAffineTransform)
-			let animationTimeline = animationTime.map { SVGAnimationTimeline(document: document, time: $0) }
-			for element in document.elements {
-				render(element, opacity: options.opacity, timeline: animationTimeline, in: &layer)
+			layer.concatenate(document.rootAttributes.transform.cgAffineTransform)
+			applyClip(attributes: document.rootAttributes, bounds: document.viewBox, in: &layer)
+			let animationTimeline = self.animationTimeline
+			if options.renderingMode == .original, options.fillColor == nil, options.strokeColor == nil,
+			   options.strokeWidth == nil, SVGSolidPainting.draw(renderer, timeline: animationTimeline, in: layer) { return }
+			renderer.renderSiblings(document.elements, timeline: animationTimeline, in: &layer)
+		}
+	}
+
+	/// Only the immediately preceding static sibling is known to be
+	/// unobstructed. A group or viewport begins a fresh paint sequence.
+	private func renderSiblings(_ elements: [SVGElement], timeline: SVGAnimationTimeline?, in layer: inout GraphicsContext) {
+		var backdrop: SVGRectData?
+		for element in elements {
+			render(element, opacity: 1, timeline: timeline, backdrop: backdrop, in: &layer)
+			if document.animations.isEmpty, options.opacity == 1, case .rect(let rect) = element {
+				backdrop = rect
+			} else {
+				backdrop = nil
 			}
 		}
 	}
 
-	private func render(_ element: SVGElement, opacity: Double, timeline: SVGAnimationTimeline?, in context: inout GraphicsContext) {
+	/// Keep the analytic rasterizer's device bounds in step with the
+	/// Canvas clip, including a viewport within a group or symbol.
+	private mutating func clipViewport(_ rect: CGRect, in context: inout GraphicsContext) {
+		canvasViewport = canvasViewport.intersection(rect.applying(context.transform))
+		context.clip(to: SwiftUI.Path(rect))
+	}
+
+	private func render(_ element: SVGElement, opacity: Double, timeline: SVGAnimationTimeline?, backdrop: SVGRectData? = nil, in context: inout GraphicsContext) {
 		let element = timeline?.applying(to: element) ?? element
 		switch element {
 		case .path(let data):
-			render(path: data.path, attributes: data.attributes, inheritedOpacity: opacity, forceStroke: false, timeline: timeline, in: &context)
+			render(path: data.path, sourcePath: data, attributes: data.attributes, inheritedOpacity: opacity, backdrop: backdrop, forceStroke: false, timeline: timeline, in: &context)
 		case .rect(let data):
-			render(path: data.path, attributes: data.attributes, inheritedOpacity: opacity, forceStroke: false, timeline: timeline, in: &context)
+			render(path: data.path, attributes: data.attributes, inheritedOpacity: opacity, backdrop: backdrop, forceStroke: false, timeline: timeline, in: &context)
 		case .circle(let data):
-			render(path: data.path, attributes: data.attributes, inheritedOpacity: opacity, forceStroke: false, timeline: timeline, in: &context)
+			render(path: data.path, oval: true, attributes: data.attributes, inheritedOpacity: opacity, backdrop: backdrop, forceStroke: false, timeline: timeline, in: &context)
 		case .ellipse(let data):
-			render(path: data.path, attributes: data.attributes, inheritedOpacity: opacity, forceStroke: false, timeline: timeline, in: &context)
+			render(path: data.path, oval: true, attributes: data.attributes, inheritedOpacity: opacity, backdrop: backdrop, forceStroke: false, timeline: timeline, in: &context)
 		case .line(let data):
-			render(path: data.path, attributes: data.attributes, inheritedOpacity: opacity, forceStroke: true, timeline: timeline, in: &context)
+			render(path: data.path, attributes: data.attributes, inheritedOpacity: opacity, backdrop: backdrop, forceStroke: true, timeline: timeline, in: &context)
 		case .polygon(let data):
-			render(path: data.path, attributes: data.attributes, inheritedOpacity: opacity, forceStroke: false, timeline: timeline, in: &context)
+			render(path: data.path, attributes: data.attributes, inheritedOpacity: opacity, backdrop: backdrop, forceStroke: false, timeline: timeline, in: &context)
 		case .polyline(let data):
-			render(path: data.path, attributes: data.attributes, inheritedOpacity: opacity, forceStroke: true, timeline: timeline, in: &context)
+			render(path: data.path, attributes: data.attributes, inheritedOpacity: opacity, backdrop: backdrop, forceStroke: false, timeline: timeline, in: &context)
 		case .group(let data):
 			render(children: data.children, attributes: data.attributes, inheritedOpacity: opacity, timeline: timeline, in: &context)
 		case .switch(let data):
@@ -427,50 +562,75 @@ private struct SVGCanvasRenderer {
 		case .unknown(let data):
 			render(children: data.children, attributes: data.attributes, inheritedOpacity: opacity, timeline: timeline, in: &context)
 		case .foreignObject(let data):
-			render(children: data.children, attributes: data.attributes, inheritedOpacity: opacity, timeline: timeline, in: &context)
+			render(viewport: data.viewport, inheritedOpacity: opacity, timeline: timeline, in: &context)
 		case .use(let data):
 			render(use: data, inheritedOpacity: opacity, timeline: timeline, in: &context)
 		case .text(let data):
 			render(text: data, inheritedOpacity: opacity, in: &context)
-		case .image:
-			break
+		case .image(let data):
+			render(image: data, inheritedOpacity: opacity, in: &context)
+		}
+	}
+
+	private func render(image data: SVGImageData, inheritedOpacity: Double, in context: inout GraphicsContext) {
+		let attributes = data.attributes
+		let viewport = Rect(x: data.x, y: data.y, width: data.width, height: data.height)
+		guard attributes.canRender, data.width > 0, data.height > 0 else { return }
+		let bitmap: SVGEmbeddedImage
+		if let embedded = SVGEmbeddedImage(data.href) {
+			bitmap = embedded
+		} else if data.href.hasPrefix("#"), !data.href.dropFirst().isEmpty,
+				  data.preserveAspectRatio.align != .none, let missing = SVGEmbeddedImage.missingLocalImage {
+			// Chromium fits the local fallback into the image viewport.
+			// For non-uniform scaling the failed resource has no natural size.
+			bitmap = missing
+		} else {
+			return
+		}
+		var layer = context
+		layer.concatenate(attributes.transform.cgAffineTransform)
+		layer.opacity *= attributes.opacity * inheritedOpacity
+		if !attributes.overflowVisible { layer.clip(to: SwiftUI.Path(viewport.cgRect)) }
+		applyClip(attributes: attributes, bounds: viewport, in: &layer)
+		drawMasked(attributes: attributes, bounds: viewport, in: &layer) { masked in
+			bitmap.draw(in: masked, viewport: viewport, aspect: data.preserveAspectRatio, hint: attributes.imageRendering)
 		}
 	}
 
 	private func render(children: [SVGElement], attributes: SVGPaintAttributes, inheritedOpacity: Double, timeline: SVGAnimationTimeline?, in context: inout GraphicsContext) {
-		guard attributes.canRender else { return }
-		context.drawLayer { layer in
+		guard attributes.canRenderChildren else { return }
+		// Visibility is inherited and may be overridden on a descendant.
+		// Opacity, by contrast, applies once to the composited group.
+		var group = context
+		group.opacity *= inheritedOpacity * attributes.opacity
+		group.drawLayer { layer in
 			layer.concatenate(attributes.transform.cgAffineTransform)
-			let childBounds = bounds(for: children, timeline: timeline)
+			let childBounds = attributes.clipPath == .none && attributes.maskID == nil
+				? nil : bounds(for: children, timeline: timeline)
 			applyClip(attributes: attributes, bounds: childBounds, in: &layer)
 			drawMasked(attributes: attributes, bounds: childBounds, in: &layer) { maskedLayer in
-				let opacity = inheritedOpacity * attributes.opacity
-				for child in children {
-					render(child, opacity: opacity, timeline: timeline, in: &maskedLayer)
-				}
+				renderSiblings(children, timeline: timeline, in: &maskedLayer)
 			}
 		}
 	}
 
 	private func render(viewport data: SVGViewportData, inheritedOpacity: Double, timeline: SVGAnimationTimeline?, in context: inout GraphicsContext) {
-		guard data.attributes.canRender else { return }
-		context.drawLayer { layer in
+		guard data.attributes.canRenderChildren, data.width > 0, data.height > 0 else { return }
+		var group = context
+		group.opacity *= inheritedOpacity * data.attributes.opacity
+		group.drawLayer { layer in
 			layer.concatenate(data.attributes.transform.cgAffineTransform)
-			let viewportBounds = Rect(x: data.x, y: data.y, width: data.width, height: data.height)
-			applyClip(attributes: data.attributes, bounds: viewportBounds, in: &layer)
-			if let viewBox = data.viewBox, let transform = data.preserveAspectRatio.viewBoxTransform(
-				from: viewBox,
-				to: viewportBounds
-			) {
-				layer.concatenate(transform.cgAffineTransform)
-			} else {
-				layer.concatenate(Transform.identity.translatedBy(x: data.x, y: data.y).cgAffineTransform)
+			let viewportBounds = data.viewportBounds
+			var nested = self
+			if let viewport = data.visibleViewport {
+				guard !viewport.isEmpty else { return }
+				nested.clipViewport(viewport, in: &layer)
+				guard !nested.canvasViewport.isEmpty else { return }
 			}
+			applyClip(attributes: data.attributes, bounds: viewportBounds, in: &layer)
+			layer.concatenate(data.contentPlacement.cgAffineTransform)
 			drawMasked(attributes: data.attributes, bounds: viewportBounds, in: &layer) { maskedLayer in
-				let opacity = inheritedOpacity * data.attributes.opacity
-				for child in data.children {
-					render(child, opacity: opacity, timeline: timeline, in: &maskedLayer)
-				}
+				nested.renderSiblings(data.children, timeline: timeline, in: &maskedLayer)
 			}
 		}
 	}
@@ -478,64 +638,135 @@ private struct SVGCanvasRenderer {
 	private func render(use data: SVGUseData, inheritedOpacity: Double, timeline: SVGAnimationTimeline?, in context: inout GraphicsContext) {
 		guard data.attributes.canRender else { return }
 		let referenceID = data.href.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-		context.drawLayer { layer in
+		guard let renderer = followingUse(referenceID) else { return }
+		let elements = document.defs.reusableElements[referenceID]
+		let symbol = elements == nil ? document.defs.symbols[referenceID] : nil
+		guard let children = elements ?? symbol?.children else { return }
+		// A referenced group is one composited instance. Applying its
+		// opacity to each child allows earlier siblings to bleed through.
+		var instance = context
+		instance.opacity *= inheritedOpacity * data.attributes.opacity * (symbol?.attributes.opacity ?? 1)
+		instance.drawLayer { layer in
 			layer.concatenate(data.attributes.transform.translatedBy(x: data.x, y: data.y).cgAffineTransform)
-			let useBounds = bounds(for: data)
+			// The graphics context already includes the use transform.
+			let useBounds = data.attributes.clipPath == .none && data.attributes.maskID == nil
+				? nil : renderer.referencedBounds(referenceID, use: data, timeline: timeline)
 			applyClip(attributes: data.attributes, bounds: useBounds, in: &layer)
 			drawMasked(attributes: data.attributes, bounds: useBounds, in: &layer) { maskedLayer in
-				let opacity = inheritedOpacity * data.attributes.opacity
-				if let elements = document.defs.reusableElements[referenceID] {
-					for element in elements {
-						render(element, opacity: opacity, timeline: timeline, in: &maskedLayer)
+				var nested = renderer
+				if let symbol {
+					let viewport = symbol.viewport(for: data)
+					guard symbol.attributes.canRenderChildren, viewport.width > 0, viewport.height > 0 else { return }
+					if !symbol.attributes.overflowVisible {
+						nested.clipViewport(viewport.cgRect, in: &maskedLayer)
+						guard !nested.canvasViewport.isEmpty else { return }
 					}
-				} else if let symbol = document.defs.symbols[referenceID] {
-					render(symbol: symbol, use: data, opacity: opacity, timeline: timeline, in: &maskedLayer)
+					maskedLayer.concatenate(symbol.placement(for: data).cgAffineTransform)
 				}
+				nested.renderSiblings(children, timeline: timeline, in: &maskedLayer)
 			}
 		}
 	}
 
-	private func render(symbol: SVGSymbolData, use data: SVGUseData, opacity: Double, timeline: SVGAnimationTimeline?, in context: inout GraphicsContext) {
-		let width = data.width ?? symbol.width
-		let height = data.height ?? symbol.height
-		if let viewBox = symbol.viewBox, let transform = symbol.preserveAspectRatio.viewBoxTransform(
-			from: viewBox,
-			to: Rect(x: symbol.x, y: symbol.y, width: width, height: height)
-		) {
-			context.concatenate(transform.cgAffineTransform)
-		}
-		for child in symbol.children {
-			render(child, opacity: opacity * symbol.attributes.opacity, timeline: timeline, in: &context)
-		}
-	}
-
-	private func render(path model: Path, attributes: SVGPaintAttributes, inheritedOpacity: Double, forceStroke: Bool, timeline: SVGAnimationTimeline?, in context: inout GraphicsContext) {
-		guard attributes.canRender else { return }
-		context.drawLayer { layer in
+	private func render(path model: Path, sourcePath: SVGPathData? = nil, oval: Bool = false, attributes source: SVGPaintAttributes, inheritedOpacity: Double, backdrop: SVGRectData?, forceStroke: Bool, timeline: SVGAnimationTimeline?, in context: inout GraphicsContext) {
+		guard source.canRender else { return }
+		let attributes = contextualPaint(source, from: markerHost)
+		var composited = context
+		let combined = attributes.filterID == nil && (attributes.stroke != .none || attributes.markerStart != .none ||
+			attributes.markerMid != .none || attributes.markerEnd != .none)
+		let shapeOpacity = inheritedOpacity * attributes.opacity
+		if combined { composited.opacity *= shapeOpacity }
+		composited.drawLayer { layer in
 			layer.concatenate(attributes.transform.cgAffineTransform)
 			let cgPath = model.cgPath
+			let crisp = attributes.shapeRendering == .crispEdges
+			let straight = !crisp && !oval && options.renderingMode == .original &&
+				model.commands.count <= 8192 && model.commands.allSatisfy {
+					switch $0 {
+					case .rect, .move, .line, .close: true
+					default: false
+					}
+				}
+			let spans = crisp ? SVGDeviceCoverage.crisp(cgPath, model: model, oval: oval,
+				rule: attributes.fillRule, viewport: canvasViewport, in: layer) : nil
 			let path = SwiftUI.Path(cgPath)
 			let pathBounds = cgPath.svgBounds
 			applyClip(attributes: attributes, bounds: pathBounds, in: &layer)
-			drawMasked(attributes: attributes, bounds: pathBounds, in: &layer) { maskedLayer in
-				let opacity = inheritedOpacity * attributes.opacity
+			drawShapeLayer(model: model, oval: oval, path: cgPath, attributes: attributes, bounds: pathBounds, backdrop: backdrop,
+				opacity: inheritedOpacity * attributes.opacity, forceStroke: forceStroke, in: &layer) { maskedLayer in
+				let opacity = combined ? 1 : shapeOpacity
+				if straight, combined, options.strokeColor == nil, options.fillColor == nil,
+					SVGPathCoverage.drawPolyline(cgPath, attributes: attributes,
+						strokeOnly: forceStroke || model.commands.count <= 2,
+						width: options.strokeWidth ?? attributes.strokeWidth, opacity: opacity, viewport: canvasViewport, in: maskedLayer) { return }
+				if straight, combined, attributes.filterID == nil, attributes.fill == .none || forceStroke,
+					renderMarkedStroke(model, path: cgPath, attributes: attributes, opacity: opacity,
+						timeline: timeline, in: maskedLayer) { return }
 				for operation in attributes.paintOrder.resolvedOperations {
 					switch operation {
 					case .fill:
 						if !forceStroke {
-							fill(path: path, bounds: pathBounds, paint: attributes.fill, currentColor: attributes.color, opacity: opacity * attributes.fillOpacity, fillRule: attributes.fillRule, in: &maskedLayer)
+							if !crisp, options.renderingMode == .original, options.fillColor == nil,
+								case .rect(let rect) = model.commands.first, model.commands.count == 1,
+								let color = SVGRasterSurface.color(attributes.fill, current: attributes.color),
+								SVGDeviceCoverage.rectangle(rect.cgRect, color: color,
+									opacity: opacity * attributes.fillOpacity, in: maskedLayer) { continue }
+							if !crisp, options.renderingMode == .original, options.fillColor == nil,
+								SVGDeviceCoverage.rounded(model, oval: oval, bounds: pathBounds, attributes: attributes,
+									opacity: opacity, viewport: canvasViewport, in: maskedLayer) { continue }
+							if straight, options.fillColor == nil,
+								let color = SVGRasterSurface.color(attributes.fill, current: attributes.color),
+								SVGPathCoverage.draw(cgPath, rule: attributes.fillRule, color: color,
+									opacity: opacity * attributes.fillOpacity, viewport: canvasViewport, in: maskedLayer) { continue }
+							fill(path: spans ?? path, bounds: pathBounds, paint: attributes.fill, currentColor: attributes.color, opacity: opacity * attributes.fillOpacity, fillRule: attributes.fillRule,
+								antialiased: !crisp || spans != nil, backdrop: !combined && attributes.transform == .identity &&
+									attributes.filterID == nil && attributes.maskID == nil ? backdrop : nil, in: &maskedLayer)
 						}
 					case .stroke:
 						let strokeWidth = options.strokeWidth ?? attributes.strokeWidth
 						let strokeOpacity = opacity * attributes.strokeOpacity
+						if options.strokeColor == nil, options.renderingMode == .original, !attributes.nonScalingStroke,
+							let gradient = SVGGradientPaint(attributes.stroke, bounds: pathBounds, defs: document.defs),
+							let outline = attributes.outline(of: cgPath, width: strokeWidth, transform: maskedLayer.transform),
+							gradient.draw(SwiftUI.Path(outline), opacity: strokeOpacity,
+										  style: FillStyle(antialiased: !crisp), in: maskedLayer) { continue }
 						if let shading = strokeShading(for: attributes, opacity: strokeOpacity, bounds: pathBounds), strokeWidth > 0 {
+							if attributes.nonScalingStroke || attributes.shapeRendering == .crispEdges {
+								guard let outline = attributes.outline(of: cgPath, width: strokeWidth, transform: maskedLayer.transform) else { continue }
+								var output = maskedLayer
+								if attributes.nonScalingStroke { output.transform = .identity }
+								if options.renderingMode == .template && options.strokeColor == nil { output.opacity *= strokeOpacity }
+								var box = CGRect.zero
+								if !crisp, options.renderingMode == .original, options.strokeColor == nil,
+									outline.isRect(&box), let color = SVGRasterSurface.color(attributes.stroke, current: attributes.color),
+									SVGDeviceCoverage.rectangle(box, color: color, opacity: strokeOpacity, in: output) { continue }
+								let edges = crisp ? SVGDeviceCoverage.crisp(outline,
+									model: attributes.nonScalingStroke ? nil : model, oval: oval, stroke: attributes,
+									width: strokeWidth, rule: .winding, viewport: canvasViewport, in: output) : nil
+								output.fill(edges ?? SwiftUI.Path(outline), with: shading, style: FillStyle(antialiased: !crisp || edges != nil))
+								continue
+							}
+							if options.renderingMode == .original, options.strokeColor == nil,
+								let color = SVGRasterSurface.color(attributes.stroke, current: attributes.color),
+								SVGStrokeContour.draw(model, arcPath: sourcePath?.devicePath, attributes: attributes, width: strokeWidth,
+									color: color, opacity: strokeOpacity, viewport: canvasViewport, in: maskedLayer) { continue }
+							if straight, options.strokeColor == nil,
+								let color = SVGRasterSurface.color(attributes.stroke, current: attributes.color),
+								let outline = attributes.outline(of: cgPath, width: strokeWidth, transform: maskedLayer.transform) {
+								var box = CGRect.zero
+								if outline.isRect(&box),
+									SVGDeviceCoverage.rectangle(box, color: color, opacity: strokeOpacity,
+										hairline: box.width > strokeWidth || box.height > strokeWidth, in: maskedLayer) { continue }
+								if !cgPath.isRect(nil), SVGPathCoverage.draw(outline, rule: .winding, color: color, opacity: strokeOpacity, viewport: canvasViewport, in: maskedLayer) { continue }
+							}
+							let calibrated = attributes.calibrated(for: cgPath)
 							let strokeStyle = StrokeStyle(
 								lineWidth: CGFloat(strokeWidth),
 								lineCap: attributes.strokeLineCap.cgLineCap,
 								lineJoin: attributes.strokeLineJoin.cgLineJoin,
 								miterLimit: CGFloat(attributes.strokeMiterLimit),
-								dash: attributes.strokeDashArray.map { CGFloat($0) },
-								dashPhase: CGFloat(attributes.strokeDashOffset)
+								dash: calibrated.strokeDashArray.map { CGFloat($0) },
+								dashPhase: CGFloat(calibrated.strokeDashOffset)
 							)
 							if options.renderingMode == .template, options.strokeColor == nil, attributes.stroke.hasRenderablePaint {
 								drawWithOpacity(strokeOpacity, in: &maskedLayer) { layer in
@@ -546,22 +777,91 @@ private struct SVGCanvasRenderer {
 							}
 						}
 					case .markers:
-						renderMarkers(for: model, attributes: attributes, inheritedOpacity: opacity, timeline: timeline, in: &maskedLayer)
+						renderMarkers(for: sourcePath?.arcMarkerPath ?? model, attributes: attributes, inheritedOpacity: opacity, timeline: timeline, in: &maskedLayer)
 					}
 				}
 			}
 		}
 	}
 
-	private func renderMarkers(for path: Path, attributes: SVGPaintAttributes, inheritedOpacity: Double, timeline: SVGAnimationTimeline?, in context: inout GraphicsContext) {
-		guard attributes.markerStart != .none || attributes.markerMid != .none || attributes.markerEnd != .none else { return }
-		for marker in markerPlacements(for: path, attributes: attributes) {
-			render(marker: marker, inheritedOpacity: inheritedOpacity, timeline: timeline, in: &context)
+	private func drawShapeLayer(model: Path, oval: Bool, path: CGPath, attributes: SVGPaintAttributes, bounds: Rect, backdrop: SVGRectData?,
+								opacity: Double, forceStroke: Bool, in context: inout GraphicsContext, draw: (inout GraphicsContext) -> Void) {
+		drawMasked(attributes: attributes, bounds: bounds, in: &context) { layer in
+			guard let id = attributes.filterID, let filter = document.defs.filters[id] else {
+				draw(&layer)
+				return
+			}
+			let original = options.renderingMode == .original && options.fillColor == nil &&
+				options.strokeColor == nil && options.strokeWidth == nil
+			guard filter.filterUnits == .objectBoundingBox, filter.primitiveUnits == .userSpaceOnUse,
+				let region = filter.objectBoundingBoxRegion,
+				filter.primitives.count == 1,
+				case .gaussianBlur(let x, let y, .none) = filter.primitives.first,
+				x.isFinite, y.isFinite, x >= 0, y >= 0, x > 0 || y > 0,
+				filter.blurInput == nil || filter.blurInput == "SourceGraphic",
+				!filter.hasCustomBlurSubregion,
+				bounds.width > 0, bounds.height > 0
+			else {
+				if original, SVGFilterGraph.draw(filter, document: document, model: model, oval: oval, path: path,
+					attributes: attributes, bounds: bounds.cgRect, backdrop: backdrop,
+					forceStroke: forceStroke, opacity: opacity, viewport: canvasViewport, in: layer) { return }
+				draw(&layer)
+				return
+			}
+
+			let clip = CGRect(
+				x: bounds.x + region.x * bounds.width,
+				y: bounds.y + region.y * bounds.height,
+				width: region.width * bounds.width,
+				height: region.height * bounds.height
+			)
+			guard !clip.isEmpty, clip.minX.isFinite, clip.minY.isFinite,
+				clip.maxX.isFinite, clip.maxY.isFinite else { return }
+
+			// Filter one composited SourceGraphic. Canvas applies the current
+			// transform and display scale to the user-space blur radius.
+			var filtered = layer
+			filtered.clip(to: SwiftUI.Path(clip))
+			if original, SVGGaussianBlur.draw(model: model, path: path, attributes: attributes, opacity: opacity,
+					forceStroke: forceStroke, region: clip, deviationX: x, deviationY: y,
+					linear: filter.steps.first?.linearRGB ?? filter.linearRGB, backdrop: backdrop,
+					viewport: canvasViewport, in: filtered) {
+				return
+			}
+			guard x == y else {
+				draw(&layer)
+				return
+			}
+			filtered.addFilter(.blur(radius: x))
+			filtered.drawLayer(content: draw)
 		}
 	}
 
-	private func render(marker placement: SVGRenderMarkerPlacement, inheritedOpacity: Double, timeline: SVGAnimationTimeline?, in context: inout GraphicsContext) {
-		guard placement.definition.attributes.canRender, placement.definition.markerWidth > 0, placement.definition.markerHeight > 0 else { return }
+	private func renderMarkers(for path: Path, attributes: SVGPaintAttributes, inheritedOpacity: Double, timeline: SVGAnimationTimeline?, in context: inout GraphicsContext) {
+		guard attributes.markerStart != .none || attributes.markerMid != .none || attributes.markerEnd != .none else { return }
+		for marker in markerPlacements(for: path, attributes: attributes) {
+			render(marker: marker, host: attributes, inheritedOpacity: inheritedOpacity, timeline: timeline, in: &context)
+		}
+	}
+
+	private func contextualPaint(_ source: SVGPaintAttributes, from host: SVGPaintAttributes?) -> SVGPaintAttributes {
+		guard let host else { return source }
+		func paint(_ value: SVGPaint) -> SVGPaint {
+			let resolved: SVGPaint
+			switch value {
+			case .contextFill: resolved = host.fill
+			case .contextStroke: resolved = host.stroke
+			default: return value
+			}
+			return resolved == .currentColor ? .color(host.color) : resolved
+		}
+		var style = source
+		style.stroke = paint(source.stroke)
+		style.fill = paint(source.fill)
+		return style
+	}
+
+	private func markerTransform(_ placement: SVGRenderMarkerPlacement) -> (bounds: CGRect, frame: CGAffineTransform, content: CGAffineTransform) {
 		let markerBounds = Rect(x: 0, y: 0, width: placement.definition.markerWidth, height: placement.definition.markerHeight)
 		let viewBoxTransform = placement.definition.viewBox.flatMap {
 			placement.definition.preserveAspectRatio.viewBoxTransform(from: $0, to: markerBounds)
@@ -572,16 +872,97 @@ private struct SVGCanvasRenderer {
 		).applying(viewBoxTransform)
 		let unitScale = placement.definition.markerUnits == .strokeWidth ? max(0, placement.strokeWidth) : 1
 
+		// Avoid tiny shear terms at the cardinal angles, particularly
+		// the half-turn added by auto-start-reverse.
+		let cosine = cos(placement.angle), sine = sin(placement.angle)
+		let x = abs(cosine) < 1e-14 ? 0 : cosine
+		let y = abs(sine) < 1e-14 ? 0 : sine
+		let transform = CGAffineTransform(a: x, b: y, c: -y, d: x, tx: placement.point.x, ty: placement.point.y)
+			.scaledBy(x: unitScale, y: unitScale)
+			.translatedBy(x: -referencePoint.x, y: -referencePoint.y)
+		return (markerBounds.cgRect, transform, viewBoxTransform.cgAffineTransform)
+	}
+
+	/// Composite simple flat markers with their stroke in one device surface.
+	/// Nested resources, clipping and animation retain the general renderer.
+	private func renderMarkedStroke(_ model: Path, path: CGPath, attributes: SVGPaintAttributes, opacity: Double,
+									timeline: SVGAnimationTimeline?, in context: GraphicsContext) -> Bool {
+		guard attributes.markerStart != .none || attributes.markerMid != .none || attributes.markerEnd != .none,
+			options.strokeColor == nil, options.fillColor == nil, !attributes.nonScalingStroke,
+			attributes.strokeOpacity == 1, attributes.paintOrder == .normal,
+			let color = SVGRasterSurface.color(attributes.stroke, current: attributes.color),
+			let outline = attributes.outline(of: path, width: options.strokeWidth ?? attributes.strokeWidth,
+				transform: context.transform),
+			let stroke = SVGPathCoverage.raster(outline, rule: .winding, color: color, viewport: canvasViewport, in: context) else { return false }
+		var layers = [stroke]
+		var budget = 2_097_152 - stroke.raster.width * stroke.raster.height
+		guard let markers = flatMarkers(for: model, attributes: attributes, timeline: timeline) else { return false }
+		for marker in markers {
+			guard marker.clip == nil, let path = marker.element.geometryPath?.cgPath else { return false }
+			var drawing = context
+			drawing.concatenate(marker.transform)
+			guard let layer = SVGPathCoverage.raster(path, rule: marker.rule, color: marker.color,
+													 viewport: canvasViewport, in: drawing) else { return false }
+			budget -= layer.raster.width * layer.raster.height
+			guard budget >= 0 else { return false }
+			layers.append(layer)
+		}
+		return SVGPathCoverage.composite(layers, opacity: opacity, in: context)
+	}
+
+	struct FlatMarker {
+		let element: SVGElement
+		let color: Color
+		let rule: FillRule
+		let transform: CGAffineTransform
+		let clip: CGPath?
+	}
+
+	func flatMarkers(for model: Path, attributes: SVGPaintAttributes, timeline: SVGAnimationTimeline?) -> [FlatMarker]? {
+		guard model.commands.count <= 1024 else { return nil }
+		var layers: [FlatMarker] = []
+		for placement in markerPlacements(for: model, attributes: attributes) {
+			let marker = placement.definition
+			guard following(marker.id) != nil, marker.attributes.canRender, marker.attributes.opacity == 1,
+				marker.markerWidth > 0, marker.markerHeight > 0 else { return nil }
+			let map = markerTransform(placement)
+			for element in marker.children {
+				let child = timeline?.applying(to: element) ?? element
+				guard child.geometryPath != nil, let source = child.attributes else { return nil }
+				let style = contextualPaint(source, from: attributes)
+				guard style.canRender, style.opacity == 1, style.fillOpacity == 1,
+					style.stroke == .none, style.maskID == nil, style.filterID == nil, style.clipPath == .none,
+					style.markerStart == .none, style.markerMid == .none, style.markerEnd == .none,
+					style.shapeRendering != .crispEdges, layers.count < 64,
+					let fill = SVGRasterSurface.color(style.fill, current: style.color) else { return nil }
+				let local = style.transform.cgAffineTransform.concatenating(map.content)
+				var frame = map.frame
+				let clip = marker.attributes.overflowVisible ? nil : CGPath(rect: map.bounds, transform: &frame)
+				layers.append(FlatMarker(element: child, color: fill, rule: style.fillRule,
+										 transform: local.concatenating(map.frame), clip: clip))
+			}
+		}
+		return layers
+	}
+
+	private func render(marker placement: SVGRenderMarkerPlacement, host: SVGPaintAttributes, inheritedOpacity: Double,
+						timeline: SVGAnimationTimeline?, in context: inout GraphicsContext) {
+		guard var renderer = following(placement.definition.id),
+			  placement.definition.attributes.canRender, placement.definition.markerWidth > 0, placement.definition.markerHeight > 0 else { return }
+		renderer.markerHost = host
+		let map = markerTransform(placement)
 		context.drawLayer { layer in
-			layer.translateBy(x: placement.point.x, y: placement.point.y)
-			layer.rotate(by: .radians(placement.angle))
-			layer.scaleBy(x: unitScale, y: unitScale)
-			layer.translateBy(x: -referencePoint.x, y: -referencePoint.y)
-			layer.clip(to: SwiftUI.Path(Path(commands: [.rect(markerBounds)]).cgPath))
-			layer.concatenate(viewBoxTransform.cgAffineTransform)
+			layer.concatenate(map.frame)
+			if !placement.definition.attributes.overflowVisible {
+				let path = CGPath(rect: map.bounds, transform: nil)
+				let clip = SVGDeviceCoverage.crisp(path, model: nil, oval: false, rule: .winding,
+													 viewport: canvasViewport, in: layer)
+				layer.clip(to: clip ?? SwiftUI.Path(map.bounds))
+			}
+			layer.concatenate(map.content)
 			let opacity = inheritedOpacity * placement.definition.attributes.opacity
 			for child in placement.definition.children {
-				render(child, opacity: opacity, timeline: timeline, in: &layer)
+				renderer.render(child, opacity: opacity, timeline: timeline, in: &layer)
 			}
 		}
 	}
@@ -599,36 +980,26 @@ private struct SVGCanvasRenderer {
 		let subpaths = markerSubpaths(for: path)
 		guard !subpaths.isEmpty else { return [] }
 		var placements: [SVGRenderMarkerPlacement] = []
-		for subpath in subpaths {
-			guard let firstSegment = subpath.segments.first, let lastSegment = subpath.segments.last else { continue }
-			if let marker = markerDefinition(for: attributes.markerStart) {
-				placements.append(SVGRenderMarkerPlacement(
-					definition: marker,
-					point: firstSegment.start,
-					angle: markerAngle(for: marker.orient, incoming: nil, outgoing: firstSegment.startDirection, isStart: true),
-					strokeWidth: options.strokeWidth ?? attributes.strokeWidth
-				))
+		func place(_ reference: SVGMarkerReference, at point: Point, from incoming: Point?, to outgoing: Point?,
+				   isStart: Bool = false) {
+			guard let marker = markerDefinition(for: reference) else { return }
+			placements.append(SVGRenderMarkerPlacement(
+				definition: marker, point: point,
+				angle: markerAngle(for: marker.orient, incoming: incoming, outgoing: outgoing, isStart: isStart),
+				strokeWidth: options.strokeWidth ?? attributes.strokeWidth
+			))
+		}
+		// Start and end are properties of the whole path. Interior
+		// movetos and the preceding endpoints both receive mid markers.
+		for (i, subpath) in subpaths.enumerated() {
+			guard let first = subpath.segments.first, let last = subpath.segments.last else { continue }
+			place(i == 0 ? attributes.markerStart : attributes.markerMid, at: first.start,
+				  from: subpath.closed ? last.endDirection : nil, to: first.startDirection, isStart: i == 0)
+			for (before, after) in zip(subpath.segments, subpath.segments.dropFirst()) {
+				place(attributes.markerMid, at: before.end, from: before.endDirection, to: after.startDirection)
 			}
-			if let marker = markerDefinition(for: attributes.markerMid), subpath.segments.count > 1 {
-				for index in 0..<(subpath.segments.count - 1) {
-					let incoming = subpath.segments[index].endDirection
-					let outgoing = subpath.segments[index + 1].startDirection
-					placements.append(SVGRenderMarkerPlacement(
-						definition: marker,
-						point: subpath.segments[index].end,
-						angle: markerAngle(for: marker.orient, incoming: incoming, outgoing: outgoing, isStart: false),
-						strokeWidth: options.strokeWidth ?? attributes.strokeWidth
-					))
-				}
-			}
-			if let marker = markerDefinition(for: attributes.markerEnd) {
-				placements.append(SVGRenderMarkerPlacement(
-					definition: marker,
-					point: lastSegment.end,
-					angle: markerAngle(for: marker.orient, incoming: lastSegment.endDirection, outgoing: nil, isStart: false),
-					strokeWidth: options.strokeWidth ?? attributes.strokeWidth
-				))
-			}
+			place(i + 1 == subpaths.count ? attributes.markerEnd : attributes.markerMid, at: last.end,
+				  from: last.endDirection, to: subpath.closed ? first.startDirection : nil)
 		}
 		return placements
 	}
@@ -643,30 +1014,29 @@ private struct SVGCanvasRenderer {
 	}
 
 	private func markerAngle(for orient: SVGMarkerOrient, incoming: Point?, outgoing: Point?, isStart: Bool) -> Double {
-		switch orient {
-		case .angle(let angle):
-			return angle
-		case .auto:
-			return automaticMarkerAngle(incoming: incoming, outgoing: outgoing)
-		case .autoStartReverse:
-			let angle = automaticMarkerAngle(incoming: incoming, outgoing: outgoing)
-			return isStart ? angle + .pi : angle
+		if case .angle(let angle) = orient { return angle }
+		func degrees(_ direction: Point) -> Double {
+			atan2(direction.y, direction.x) * 180 / .pi
 		}
-	}
-
-	private func automaticMarkerAngle(incoming: Point?, outgoing: Point?) -> Double {
-		switch (incoming?.normalizedDirection, outgoing?.normalizedDirection) {
-		case (.some(let incoming), .some(let outgoing)):
-			let combined = incoming + outgoing
-			guard combined.length > 0.000001 else { return atan2(outgoing.y, outgoing.x) }
-			return atan2(combined.y, combined.x)
-		case (.some(let incoming), .none):
-			return atan2(incoming.y, incoming.x)
-		case (.none, .some(let outgoing)):
-			return atan2(outgoing.y, outgoing.x)
+		let angle: Double
+		switch (incoming, outgoing) {
+		case (.some(let before), .some(let after)):
+			var a = degrees(before)
+			let b = degrees(after)
+			// Average across the shorter arc. Exactly opposed segments
+			// have two bisectors, so keep the lower endpoint exclusive.
+			let difference = a - b
+			if difference > 180 || difference <= -180 { a += 360 }
+			angle = (a + b) / 2
+		case (.some(let before), .none):
+			angle = degrees(before)
+		case (.none, .some(let after)):
+			angle = degrees(after)
 		case (.none, .none):
-			return 0
+			angle = 0
 		}
+		let reverse = isStart && orient == .autoStartReverse
+		return (Double(Float(angle)) + (reverse ? 180 : 0)) * .pi / 180
 	}
 
 	private func markerSubpaths(for path: Path) -> [SVGRenderMarkerSubpath] {
@@ -675,19 +1045,15 @@ private struct SVGCanvasRenderer {
 		var currentPoint: Point?
 		var subpathStart: Point?
 
-		func finishSubpath() {
+		func finishSubpath(closed: Bool = false) {
 			if !segments.isEmpty {
-				subpaths.append(SVGRenderMarkerSubpath(segments: segments))
+				subpaths.append(SVGRenderMarkerSubpath(segments: segments, closed: closed))
 				segments = []
 			}
 		}
 
 		func appendSegment(to end: Point, startDirection: Point, endDirection: Point) {
 			guard let start = currentPoint else {
-				currentPoint = end
-				return
-			}
-			guard start.distance(to: end) > 0.000001 else {
 				currentPoint = end
 				return
 			}
@@ -706,7 +1072,10 @@ private struct SVGCanvasRenderer {
 				appendSegment(to: point, startDirection: direction, endDirection: direction)
 			case .cubic(let point, let control1, let control2):
 				let start = currentPoint ?? control1
-				appendSegment(to: point, startDirection: nonzeroDirection(control1 - start, fallback: point - start), endDirection: nonzeroDirection(point - control2, fallback: point - start))
+				let chord = point - start
+				let first = nonzeroDirection(control1 - start, fallback: nonzeroDirection(control2 - start, fallback: chord))
+				let last = nonzeroDirection(point - control2, fallback: nonzeroDirection(point - control1, fallback: chord))
+				appendSegment(to: point, startDirection: first, endDirection: last)
 			case .quad(let point, let control):
 				let start = currentPoint ?? control
 				appendSegment(to: point, startDirection: nonzeroDirection(control - start, fallback: point - start), endDirection: nonzeroDirection(point - control, fallback: point - start))
@@ -728,8 +1097,10 @@ private struct SVGCanvasRenderer {
 				appendSegment(to: end, startDirection: arcDirection(radiusX: radiusX, radiusY: radiusY, angle: startAngle, clockwise: clockwise), endDirection: arcDirection(radiusX: radiusX, radiusY: radiusY, angle: endAngle, clockwise: clockwise))
 			case .close:
 				if let subpathStart, let currentPoint {
-					let direction = subpathStart - currentPoint
+					let direction = nonzeroDirection(subpathStart - currentPoint,
+													 fallback: segments.first?.startDirection ?? .zero)
 					appendSegment(to: subpathStart, startDirection: direction, endDirection: direction)
+					finishSubpath(closed: true)
 				}
 			case .rect(let rect):
 				appendRectMarkerSegments(rect)
@@ -756,7 +1127,7 @@ private struct SVGCanvasRenderer {
 				let direction = subpathStart - currentPoint
 				appendSegment(to: subpathStart, startDirection: direction, endDirection: direction)
 			}
-			finishSubpath()
+			finishSubpath(closed: true)
 			currentPoint = nil
 			subpathStart = nil
 		}
@@ -776,7 +1147,7 @@ private struct SVGCanvasRenderer {
 				let end = Point(center.x + cos(angle) * radiusX, center.y + sin(angle) * radiusY)
 				appendSegment(to: end, startDirection: arcDirection(radiusX: radiusX, radiusY: radiusY, angle: previousAngle, clockwise: true), endDirection: arcDirection(radiusX: radiusX, radiusY: radiusY, angle: angle, clockwise: true))
 			}
-			finishSubpath()
+			finishSubpath(closed: true)
 			currentPoint = nil
 			subpathStart = nil
 		}
@@ -793,112 +1164,72 @@ private struct SVGCanvasRenderer {
 
 	private func render(text data: SVGTextData, inheritedOpacity: Double, in context: inout GraphicsContext) {
 		guard data.attributes.canRender else { return }
-		context.drawLayer { layer in
+		let layout = SVGTextLayout(data, document: document)
+		guard !layout.bounds.isEmpty else { return }
+		var output = context
+		output.opacity *= inheritedOpacity * data.attributes.opacity
+		output.drawLayer { layer in
 			layer.concatenate(data.attributes.transform.cgAffineTransform)
-			let textBounds = bounds(for: data)
+			let textBounds = layout.bounds.modelRect
 			applyClip(attributes: data.attributes, bounds: textBounds, in: &layer)
-			drawMasked(attributes: data.attributes, bounds: textBounds, in: &layer) { maskedLayer in
-				let runs = textRuns(for: data, inheritedOpacity: inheritedOpacity, in: &maskedLayer)
-				for run in runs {
-					var resolved = maskedLayer.resolve(SwiftUI.Text(run.text).font(run.font))
-					let runBounds = Rect(x: run.x, y: run.y - Double(run.baseline), width: Double(run.size.width), height: Double(run.size.height))
-					let fillOpacity = run.opacity * run.attributes.fillOpacity
-					guard let shading = fillShading(for: run.attributes, opacity: fillOpacity, bounds: runBounds) else { continue }
-					resolved.shading = shading
-					let textRect = CGRect(x: run.x, y: run.y - Double(run.baseline), width: Double(run.size.width), height: Double(run.size.height))
-					if options.renderingMode == .template, options.fillColor == nil, run.attributes.fill.hasRenderablePaint {
-						drawWithOpacity(fillOpacity, in: &maskedLayer) { layer in
-							layer.draw(resolved, in: textRect)
+			drawMasked(attributes: data.attributes, bounds: textBounds, in: &layer) { masked in
+				for run in layout.runs {
+					let attrs = run.attributes
+					let bounds = run.bounds.modelRect
+					let alpha = run.opacity * attrs.fillOpacity
+					let color = SVGRasterSurface.color(attrs.fill, current: attrs.color)
+					if attrs.stroke.hasRenderablePaint, options.renderingMode == .original,
+					   options.fillColor == nil, options.strokeColor == nil, options.strokeWidth == nil,
+					   let color, SVGGlyphRaster.draw(run, color: color, opacity: attrs.fillOpacity,
+													 in: masked, includeStroke: true) { continue }
+					var outline: CGPath?
+					func glyphs() -> CGPath {
+						if let outline { return outline }
+						let path = run.outline()
+						outline = path
+						return path
+					}
+					for operation in attrs.paintOrder.resolvedOperations {
+						switch operation {
+						case .fill where attrs.fill.hasRenderablePaint || !run.decorations.isEmpty:
+							let painted = options.renderingMode == .original && options.fillColor == nil &&
+								color.map { SVGGlyphRaster.draw(run, color: $0, opacity: attrs.fillOpacity, in: masked) } == true
+							if !painted {
+								fill(path: SwiftUI.Path(glyphs()), bounds: bounds, paint: attrs.fill,
+									 currentColor: attrs.color, opacity: alpha, fillRule: .winding, in: &masked)
+								for glyph in run.glyphs where CTFontGetSymbolicTraits(glyph.font).contains(.traitColorGlyphs) {
+									masked.withCGContext { cg in
+										cg.saveGState()
+										cg.concatenate(glyph.matrix)
+										cg.setAlpha(alpha)
+										var id = glyph.id, origin = CGPoint.zero
+										CTFontDrawGlyphs(glyph.font, &id, &origin, 1, cg)
+										cg.restoreGState()
+									}
+								}
+							}
+							if !painted {
+								for line in run.decorations {
+									var matrix = line.transform
+									let path = CGPath(rect: line.rect, transform: &matrix)
+									fill(path: SwiftUI.Path(path), bounds: bounds, paint: line.style.fill,
+										 currentColor: line.style.color, opacity: run.opacity * line.style.opacity,
+										 fillRule: .winding, in: &masked)
+								}
+							}
+						case .stroke where attrs.stroke.hasRenderablePaint:
+							let width = options.strokeWidth ?? attrs.strokeWidth
+							if let paint = strokeShading(for: attrs, opacity: run.opacity * attrs.strokeOpacity, bounds: bounds),
+								let edges = attrs.outline(of: glyphs(), width: width, transform: masked.transform) {
+								var stroke = masked
+								if attrs.nonScalingStroke { stroke.transform = .identity }
+								stroke.fill(SwiftUI.Path(edges), with: paint)
+							}
+						default: break
 						}
-					} else {
-						maskedLayer.draw(resolved, in: textRect)
 					}
 				}
 			}
-		}
-	}
-
-	private func textRuns(for data: SVGTextData, inheritedOpacity: Double, in context: inout GraphicsContext) -> [SVGRenderTextRun] {
-		var runs: [SVGRenderTextRun] = []
-		var currentX = data.x + (data.dxValues.first ?? 0)
-		var currentY = data.y + (data.dyValues.first ?? 0)
-		let rootOpacity = inheritedOpacity * data.attributes.opacity
-
-		for span in data.spans {
-			guard span.textPath == nil else { continue }
-			let attributes = span.attributes ?? data.attributes
-			let spanOpacity = span.attributes?.opacity ?? 1
-			guard attributes.canRender else { continue }
-			let fontSize = span.fontSize ?? data.fontSize
-			let font = textFont(family: data.fontFamily, size: fontSize, weight: span.fontWeight ?? data.fontWeight)
-			let text = SwiftUI.Text(span.text).font(font)
-			let resolved = context.resolve(text)
-			let size = resolved.measure(in: CGSize(width: 10_000, height: 10_000))
-			guard size.width > 0, size.height > 0 else { continue }
-			let baseline = resolved.firstBaseline(in: size)
-			let x = (span.x ?? currentX) + span.dx
-			let y = (span.y ?? currentY) + span.dy
-			runs.append(SVGRenderTextRun(
-				text: span.text,
-				x: x,
-				y: y,
-				size: size,
-				baseline: baseline,
-				font: font,
-				attributes: attributes,
-				opacity: rootOpacity * spanOpacity
-			))
-			currentX = x + Double(size.width)
-			currentY = y
-		}
-
-		guard !runs.isEmpty else { return [] }
-		let lineWidth = runs.reduce(0) { max($0, ($1.x + Double($1.size.width)) - runs[0].x) }
-		let offset: Double
-		switch data.textAnchor {
-		case .start:
-			offset = 0
-		case .middle:
-			offset = -lineWidth / 2
-		case .end:
-			offset = -lineWidth
-		}
-		guard offset != 0 else { return runs }
-		return runs.map { run in
-			var adjusted = run
-			adjusted.x += offset
-			return adjusted
-		}
-	}
-
-	private func textFont(family: String, size: Double, weight: String) -> SwiftUI.Font {
-		let fontWeight = textFontWeight(from: weight)
-		if family.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-			return .system(size: CGFloat(size), weight: fontWeight)
-		}
-		return .custom(family, fixedSize: CGFloat(size)).weight(fontWeight)
-	}
-
-	private func textFontWeight(from value: String) -> SwiftUI.Font.Weight {
-		switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-		case "100", "ultralight":
-			return .ultraLight
-		case "200", "thin":
-			return .thin
-		case "300", "light":
-			return .light
-		case "500", "medium":
-			return .medium
-		case "600", "semibold", "demibold":
-			return .semibold
-		case "700", "bold", "bolder":
-			return .bold
-		case "800", "heavy", "extra-bold", "extrabold":
-			return .heavy
-		case "900", "black":
-			return .black
-		default:
-			return .regular
 		}
 	}
 
@@ -913,9 +1244,10 @@ private struct SVGCanvasRenderer {
 			return
 		}
 
+		guard let renderer = following(referenceID) else { return }
 		context.drawLayer { maskedLayer in
 			maskedLayer.clipToLayer { maskLayer in
-				maskLayer.addFilter(.luminanceToAlpha)
+				if !definition.usesAlpha { maskLayer.addFilter(.luminanceToAlpha) }
 				maskLayer.drawLayer { sourceLayer in
 					sourceLayer.clip(to: SwiftUI.Path(Path(commands: [.rect(region)]).cgPath))
 					if definition.maskContentUnits == .objectBoundingBox {
@@ -923,7 +1255,7 @@ private struct SVGCanvasRenderer {
 						sourceLayer.concatenate(Transform.identity.translatedBy(x: bounds.x, y: bounds.y).scaledBy(x: bounds.width, y: bounds.height).cgAffineTransform)
 					}
 					for child in definition.children {
-						render(child, opacity: 1, timeline: animationTime.map { SVGAnimationTimeline(document: document, time: $0) }, in: &sourceLayer)
+						renderer.render(child, opacity: 1, timeline: animationTimeline, in: &sourceLayer)
 					}
 				}
 			}
@@ -931,7 +1263,7 @@ private struct SVGCanvasRenderer {
 		}
 	}
 
-	private func maskRegion(for definition: SVGMaskDef, bounds: Rect?) -> Rect? {
+	func maskRegion(for definition: SVGMaskDef, bounds: Rect?) -> Rect? {
 		let region: Rect
 		switch definition.maskUnits {
 		case .userSpaceOnUse:
@@ -950,11 +1282,28 @@ private struct SVGCanvasRenderer {
 	}
 
 	private func applyClip(attributes: SVGPaintAttributes, bounds: Rect?, in context: inout GraphicsContext) {
+		if case .url(let id) = attributes.clipPath,
+			let definition = document.defs.clipPathDefinitions[id.trimmingCharacters(in: CharacterSet(charactersIn: "#"))],
+			definition.children.count == 1, let element = definition.children.first,
+			let style = element.attributes, style.canContributeToClip, style.visibility == .visible,
+			style.clipPath == .none, style.shapeRendering != .crispEdges,
+			let geometry = SVGRoundedCoverage.Geometry(element),
+			let mapping = clipTransform(definition, bounds: bounds) {
+			let local = mapping.concatenating(style.transform).cgAffineTransform
+			if let surface = SVGRasterSurface(region: geometry.bounds.applying(local), in: context),
+				geometry.paint(on: surface, color: .black, local: local,
+							   clip: context.clipBoundingRect.applying(surface.transform)) {
+				context.clipToLayer { mask in
+					_ = surface.draw(in: mask, opacity: 1)
+				}
+				return
+			}
+		}
 		guard let clip = clipPath(from: attributes.clipPath, bounds: bounds) else { return }
 		context.clip(to: SwiftUI.Path(clip.path), style: FillStyle(eoFill: clip.fillRule == .evenOdd))
 	}
 
-	private func clipPath(from value: SVGClipPathValue, bounds: Rect?) -> SVGRenderClipPath? {
+	func clipPath(from value: SVGClipPathValue, bounds: Rect?) -> SVGRenderClipPath? {
 		switch value {
 		case .none, .basicShape:
 			return nil
@@ -967,16 +1316,17 @@ private struct SVGCanvasRenderer {
 		}
 	}
 
-	private func clipPath(from definition: SVGClipPathDef, bounds: Rect?) -> SVGRenderClipPath? {
-		let rootTransform: Transform
+	func clipTransform(_ definition: SVGClipPathDef, bounds: Rect?) -> Transform? {
 		switch definition.units {
-		case .userSpaceOnUse:
-			rootTransform = .identity
+		case .userSpaceOnUse: return .identity
 		case .objectBoundingBox:
 			guard let bounds, bounds.width > 0, bounds.height > 0 else { return nil }
-			rootTransform = Transform.identity.translatedBy(x: bounds.x, y: bounds.y).scaledBy(x: bounds.width, y: bounds.height)
+			return Transform.identity.translatedBy(x: bounds.x, y: bounds.y).scaledBy(x: bounds.width, y: bounds.height)
 		}
+	}
 
+	private func clipPath(from definition: SVGClipPathDef, bounds: Rect?) -> SVGRenderClipPath? {
+		guard let rootTransform = clipTransform(definition, bounds: bounds) else { return nil }
 		let path = CGMutablePath()
 		let fillRule = appendClipPathElements(definition.children, transform: rootTransform, to: path)
 		guard !path.isEmpty else { return nil }
@@ -1009,7 +1359,7 @@ private struct SVGCanvasRenderer {
 
 	@discardableResult
 	private func appendClipPathElement(_ element: SVGElement, transform: Transform, to path: CGMutablePath) -> FillRule {
-		let element = animationTime.map { SVGAnimationTimeline(document: document, time: $0).applying(to: element) } ?? element
+		let element = animationTimeline?.applying(to: element) ?? element
 		switch element {
 		case .path(let data):
 			appendClipPath(data.path.cgPath, attributes: data.attributes, transform: transform, to: path)
@@ -1043,22 +1393,13 @@ private struct SVGCanvasRenderer {
 			return appendClipPathElements(data.children, transform: transform.concatenating(data.attributes.transform), to: path)
 		case .svg(let data):
 			guard data.attributes.canContributeToClip else { return .winding }
-			var viewportTransform = data.attributes.transform
-			if let viewBox = data.viewBox, let transform = data.preserveAspectRatio.viewBoxTransform(
-				from: viewBox,
-				to: Rect(x: data.x, y: data.y, width: data.width, height: data.height)
-			) {
-				viewportTransform = viewportTransform.concatenating(transform)
-			} else {
-				viewportTransform = viewportTransform.translatedBy(x: data.x, y: data.y)
-			}
+			let viewportTransform = data.attributes.transform.concatenating(data.contentPlacement)
 			return appendClipPathElements(data.children, transform: transform.concatenating(viewportTransform), to: path)
 		case .unknown(let data):
 			guard data.attributes.canContributeToClip else { return .winding }
 			return appendClipPathElements(data.children, transform: transform.concatenating(data.attributes.transform), to: path)
-		case .foreignObject(let data):
-			guard data.attributes.canContributeToClip else { return .winding }
-			return appendClipPathElements(data.children, transform: transform.concatenating(data.attributes.transform), to: path)
+		case .foreignObject:
+			return .winding
 		case .use(let data):
 			return appendUseClipPath(data, transform: transform, to: path)
 		case .image, .text:
@@ -1074,45 +1415,34 @@ private struct SVGCanvasRenderer {
 	private func appendUseClipPath(_ data: SVGUseData, transform: Transform, to path: CGMutablePath) -> FillRule {
 		guard data.attributes.canContributeToClip else { return .winding }
 		let referenceID = data.href.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+		guard let renderer = followingUse(referenceID) else { return .winding }
 		let useTransform = transform.concatenating(data.attributes.transform.translatedBy(x: data.x, y: data.y))
 		if let elements = document.defs.reusableElements[referenceID] {
-			return appendClipPathElements(elements, transform: useTransform, to: path)
+			return renderer.appendClipPathElements(elements, transform: useTransform, to: path)
 		}
 		if let symbol = document.defs.symbols[referenceID] {
-			var symbolTransform = Transform.identity
-			if let viewBox = symbol.viewBox, let transform = symbol.preserveAspectRatio.viewBoxTransform(
-				from: viewBox,
-				to: Rect(x: symbol.x, y: symbol.y, width: data.width ?? symbol.width, height: data.height ?? symbol.height)
-			) {
-				symbolTransform = symbolTransform.concatenating(transform)
-			}
-			return appendClipPathElements(symbol.children, transform: useTransform.concatenating(symbolTransform), to: path)
+			let symbolTransform = symbol.placement(for: data)
+			return renderer.appendClipPathElements(symbol.children, transform: useTransform.concatenating(symbolTransform), to: path)
 		}
 		return .winding
 	}
 
-	private func fill(path: SwiftUI.Path, bounds: Rect, paint: SVGPaint, currentColor: Color, opacity: Double, fillRule: FillRule, in context: inout GraphicsContext) {
+	private func fill(path: SwiftUI.Path, bounds: Rect, paint: SVGPaint, currentColor: Color, opacity: Double, fillRule: FillRule, antialiased: Bool = true, backdrop: SVGRectData? = nil, in context: inout GraphicsContext) {
 		if let fillColor = options.fillColor, paint.hasRenderablePaint {
-			context.fill(path, with: .color(fillColor.opacity(opacity)), style: FillStyle(eoFill: fillRule == .evenOdd))
+			context.fill(path, with: .color(fillColor.opacity(opacity)), style: FillStyle(eoFill: fillRule == .evenOdd, antialiased: antialiased))
 		} else if options.renderingMode == .template, paint.hasRenderablePaint {
 			drawWithOpacity(opacity, in: &context) { layer in
-				layer.fill(path, with: .foreground, style: FillStyle(eoFill: fillRule == .evenOdd))
+				layer.fill(path, with: .foreground, style: FillStyle(eoFill: fillRule == .evenOdd, antialiased: antialiased))
 			}
 		} else if let patternID = patternID(from: paint), let pattern = document.defs.patterns[patternID] {
 			fill(path: path, bounds: bounds, pattern: pattern, opacity: opacity, fillRule: fillRule, in: &context)
+		} else if let gradient = SVGGradientPaint(paint, bounds: bounds, defs: document.defs),
+			gradient.draw(path, opacity: opacity, style: FillStyle(eoFill: fillRule == .evenOdd, antialiased: antialiased),
+				backdrop: backdrop, in: context) {
+			return
 		} else if let shading = shading(from: paint, currentColor: currentColor, opacity: opacity, bounds: bounds) {
-			context.fill(path, with: shading, style: FillStyle(eoFill: fillRule == .evenOdd))
+			context.fill(path, with: shading, style: FillStyle(eoFill: fillRule == .evenOdd, antialiased: antialiased))
 		}
-	}
-
-	private func fillShading(for attributes: SVGPaintAttributes, opacity: Double, bounds: Rect) -> GraphicsContext.Shading? {
-		if let fillColor = options.fillColor, attributes.fill.hasRenderablePaint {
-			return .color(fillColor.opacity(opacity))
-		}
-		if options.renderingMode == .template, attributes.fill.hasRenderablePaint {
-			return .foreground
-		}
-		return shading(from: attributes.fill, currentColor: attributes.color, opacity: opacity, bounds: bounds)
 	}
 
 	private func strokeShading(for attributes: SVGPaintAttributes, opacity: Double, bounds: Rect) -> GraphicsContext.Shading? {
@@ -1138,32 +1468,37 @@ private struct SVGCanvasRenderer {
 	}
 
 	private func fill(path: SwiftUI.Path, bounds: Rect, pattern: SVGPatternDef, opacity: Double, fillRule: FillRule, in context: inout GraphicsContext) {
-		guard let tile = tileRect(for: pattern, bounds: bounds), tile.width > 0, tile.height > 0 else { return }
-		context.drawLayer { layer in
-			layer.clip(to: path, style: FillStyle(eoFill: fillRule == .evenOdd))
-			layer.concatenate(pattern.patternTransform.cgAffineTransform)
-			let startX = Int(floor((bounds.left - tile.right) / tile.width))
-			let endX = Int(ceil((bounds.right - tile.left) / tile.width))
-			let startY = Int(floor((bounds.top - tile.bottom) / tile.height))
-			let endY = Int(ceil((bounds.bottom - tile.top) / tile.height))
-			for column in startX...endX {
-				for row in startY...endY {
-					layer.drawLayer { tileLayer in
-						tileLayer.concatenate(Transform.identity.translatedBy(
-							x: tile.x + Double(column) * tile.width,
-							y: tile.y + Double(row) * tile.height
-						).cgAffineTransform)
-						if let viewBox = pattern.viewBox, let transform = pattern.preserveAspectRatio.viewBoxTransform(
-							from: viewBox,
-							to: Rect(x: 0, y: 0, width: tile.width, height: tile.height)
-						) {
-							tileLayer.concatenate(transform.cgAffineTransform)
-						} else if pattern.patternContentUnits == .objectBoundingBox {
-							tileLayer.concatenate(Transform.identity.scaledBy(x: bounds.width, y: bounds.height).cgAffineTransform)
-						}
-						for child in pattern.children {
-							render(child, opacity: opacity * pattern.attributes.opacity, timeline: animationTime.map { SVGAnimationTimeline(document: document, time: $0) }, in: &tileLayer)
-						}
+		let timeline = animationTimeline
+		guard !activeReferences.contains(pattern.id), let tile = tileRect(for: pattern, bounds: bounds),
+			let paint = SVGPatternPaint(pattern, bounds: bounds, tile: tile, timeline: timeline) else { return }
+		let style = FillStyle(eoFill: fillRule == .evenOdd)
+		let area = path.boundingRect.applying(paint.placement.inverted())
+		// Prefer a few native vector rectangles over allocating a bitmap.
+		let simple = paint.placement.b == 0 && paint.placement.c == 0 &&
+			area.width / tile.width * (area.height / tile.height) <= 256 &&
+			pattern.children.allSatisfy { if case .rect = $0 { return true } else { return false } }
+		if !simple, options.renderingMode == .original, options.fillColor == nil,
+			paint.draw(path, style: style, alpha: opacity, in: context) { return }
+
+		let startX = floor((area.minX - tile.x) / tile.width), startY = floor((area.minY - tile.y) / tile.height)
+		guard let columns = Int(exactly: ceil((area.maxX - tile.x) / tile.width) - startX),
+			let rows = Int(exactly: ceil((area.maxY - tile.y) / tile.height) - startY),
+			rows > 0, columns > 0, columns <= instanceBudget / rows,
+			let renderer = following(pattern.id, copies: columns * rows) else { return }
+		var output = context
+		output.opacity *= opacity * paint.opacity
+		output.drawLayer { layer in
+			layer.clip(to: path, style: style)
+			layer.concatenate(paint.placement)
+			for column in 0..<columns {
+				for row in 0..<rows {
+					var copy = layer
+					copy.translateBy(x: tile.x + (startX + Double(column)) * tile.width,
+									 y: tile.y + (startY + Double(row)) * tile.height)
+					copy.clip(to: SwiftUI.Path(CGRect(x: 0, y: 0, width: tile.width, height: tile.height)))
+					copy.concatenate(paint.content)
+					for child in pattern.children {
+						renderer.render(child, opacity: 1, timeline: timeline, in: &copy)
 					}
 				}
 			}
@@ -1270,12 +1605,12 @@ private struct SVGCanvasRenderer {
 		case .repeat, .reflect:
 			let firstCycle = floor(lowerBound)
 			let lastCycle = ceil(upperBound)
-			let cycleCount = Int(lastCycle - firstCycle)
-			guard cycleCount > 0, cycleCount <= 512 else { return nil }
+			guard let cycleCount = Int(exactly: lastCycle - firstCycle),
+				cycleCount > 0, cycleCount <= 512 else { return nil }
 			let denominator = lastCycle - firstCycle
 			let spreadStops = (0..<cycleCount).flatMap { cycleIndex in
 				let cycle = firstCycle + Double(cycleIndex)
-				let reflectedCycle = method == .reflect && Int(cycle) % 2 != 0
+				let reflectedCycle = method == .reflect && cycle.truncatingRemainder(dividingBy: 2) != 0
 				let cycleStops = reflectedCycle ? Array(stops.reversed()) : stops
 				return cycleStops.map { stop in
 					let offset = reflectedCycle ? 1 - stop.offset : stop.offset
@@ -1356,7 +1691,7 @@ private struct SVGCanvasRenderer {
 		SwiftUI.Color(red: color.red, green: color.green, blue: color.blue, opacity: color.alpha * opacity)
 	}
 
-	private func bounds(for elements: [SVGElement], timeline: SVGAnimationTimeline? = nil) -> Rect? {
+	func bounds(for elements: [SVGElement], timeline: SVGAnimationTimeline? = nil) -> Rect? {
 		bounds(for: elements, transform: .identity, timeline: timeline)
 	}
 
@@ -1395,9 +1730,10 @@ private struct SVGCanvasRenderer {
 		case .unknown(let data):
 			return bounds(for: data.children, transform: transform.concatenating(data.attributes.transform), timeline: timeline)
 		case .foreignObject(let data):
-			return bounds(for: data.children, transform: transform.concatenating(data.attributes.transform), timeline: timeline)
+			let viewport = Rect(x: data.x, y: data.y, width: data.width, height: data.height)
+			return bounds(for: Path(commands: [.rect(viewport)]).cgPath, transform: transform.concatenating(data.attributes.transform))
 		case .use(let data):
-			return bounds(for: data, transform: transform)
+			return bounds(for: data, transform: transform, timeline: timeline)
 		case .image(let data):
 			let imageBounds = Path(commands: [.rect(Rect(x: data.x, y: data.y, width: data.width, height: data.height))]).cgPath
 			return bounds(for: imageBounds, transform: transform.concatenating(data.attributes.transform))
@@ -1406,44 +1742,26 @@ private struct SVGCanvasRenderer {
 		}
 	}
 
-	private func bounds(for data: SVGTextData, transform: Transform = .identity) -> Rect? {
-		let text = data.spans.filter { $0.textPath == nil }.map(\.text).joined()
-		guard !text.isEmpty else { return nil }
-		let width = max(1, Double(text.count) * data.fontSize * 0.62)
-		let height = max(1, data.fontSize * 1.25)
-		let xOffset: Double
-		switch data.textAnchor {
-		case .start:
-			xOffset = 0
-		case .middle:
-			xOffset = -width / 2
-		case .end:
-			xOffset = -width
-		}
-		let bounds = CGRect(x: data.x + xOffset, y: data.y - data.fontSize, width: width, height: height)
-			.applying(transform.cgAffineTransform)
-		guard bounds.width > 0, bounds.height > 0 else { return nil }
-		return Rect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height)
+	func bounds(for data: SVGTextData, transform: Transform = .identity) -> Rect? {
+		let bounds = SVGTextLayout(data, document: document).bounds.applying(transform.cgAffineTransform)
+		return bounds.isEmpty ? nil : bounds.modelRect
 	}
 
-	private func bounds(for data: SVGUseData, transform: Transform = .identity) -> Rect? {
-		let referenceID = data.href.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-		let useTransform = transform.concatenating(data.attributes.transform.translatedBy(x: data.x, y: data.y))
-		if let elements = document.defs.reusableElements[referenceID] {
-			return bounds(for: elements, transform: useTransform)
+	private func bounds(for data: SVGUseData, transform: Transform, timeline: SVGAnimationTimeline?) -> Rect? {
+		let id = data.href.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+		guard let renderer = followingUse(id) else { return nil }
+		let placement = transform.concatenating(data.attributes.transform.translatedBy(x: data.x, y: data.y))
+		return renderer.referencedBounds(id, use: data, transform: placement, timeline: timeline)
+	}
+
+	func referencedBounds(_ id: String, use data: SVGUseData, transform: Transform = .identity,
+						  timeline: SVGAnimationTimeline?) -> Rect? {
+		if let elements = document.defs.reusableElements[id] {
+			return bounds(for: elements, transform: transform, timeline: timeline)
 		}
-		if let symbol = document.defs.symbols[referenceID] {
-			let width = data.width ?? symbol.width
-			let height = data.height ?? symbol.height
-			if let viewBox = symbol.viewBox, let symbolTransform = symbol.preserveAspectRatio.viewBoxTransform(
-				from: viewBox,
-				to: Rect(x: symbol.x, y: symbol.y, width: width, height: height)
-			) {
-				return bounds(for: symbol.children, transform: useTransform.concatenating(symbolTransform))
-			}
-			return bounds(for: symbol.children, transform: useTransform)
-		}
-		return nil
+		guard let symbol = document.defs.symbols[id] else { return nil }
+		let mapping = symbol.placement(for: data)
+		return bounds(for: symbol.children, transform: transform.concatenating(mapping), timeline: timeline)
 	}
 
 	private func bounds(for cgPath: CGPath, transform: Transform) -> Rect? {
@@ -1471,7 +1789,7 @@ private struct SpreadGradientStops {
 }
 
 /// A prepared native clipping path and the winding rule SwiftUI should use for it.
-private struct SVGRenderClipPath {
+struct SVGRenderClipPath {
 	var path: CGPath
 	var fillRule: FillRule
 }
@@ -1487,6 +1805,7 @@ private struct SVGRenderMarkerPlacement {
 /// A marker-relevant subpath split into drawable path segments.
 private struct SVGRenderMarkerSubpath {
 	var segments: [SVGRenderPathSegment]
+	var closed: Bool
 }
 
 /// A drawable path segment with endpoint tangent directions.
@@ -1497,16 +1816,8 @@ private struct SVGRenderPathSegment {
 	var endDirection: Point
 }
 
-/// A measured native text run prepared for drawing through `GraphicsContext`.
-private struct SVGRenderTextRun {
-	var text: String
-	var x: Double
-	var y: Double
-	var size: CGSize
-	var baseline: CGFloat
-	var font: SwiftUI.Font
-	var attributes: SVGPaintAttributes
-	var opacity: Double
+private extension CGRect {
+	var modelRect: Rect { Rect(x: minX, y: minY, width: width, height: height) }
 }
 
 private extension Rect {
@@ -1529,12 +1840,6 @@ private extension Point {
 	var length: Double {
 		hypot(x, y)
 	}
-
-	var normalizedDirection: Point? {
-		let length = length
-		guard length > 0.000001 else { return nil }
-		return Point(x / length, y / length)
-	}
 }
 
 private extension Optional where Wrapped == Rect {
@@ -1552,9 +1857,13 @@ private extension Optional where Wrapped == Rect {
 	}
 }
 
-private extension SVGPaintAttributes {
+extension SVGPaintAttributes {
+	var canRenderChildren: Bool {
+		display != .none && opacity > 0
+	}
+
 	var canRender: Bool {
-		display != .none && visibility == .visible && opacity > 0
+		canRenderChildren && visibility == .visible
 	}
 
 	var canContributeToClip: Bool {

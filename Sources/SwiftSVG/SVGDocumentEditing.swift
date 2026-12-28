@@ -133,7 +133,7 @@ public extension SVGElement {
 	}
 }
 
-private extension SVGElement {
+extension SVGElement {
 	var children: [SVGElement] {
 		switch self {
 		case .group(let data):
@@ -146,6 +146,8 @@ private extension SVGElement {
 			return data.children
 		case .unknown(let data):
 			return data.children
+		case .text(let data):
+			return data.inlineLinks
 		case .foreignObject(let data):
 			return data.children
 		default:
@@ -153,6 +155,9 @@ private extension SVGElement {
 		}
 	}
 
+}
+
+private extension SVGElement {
 	func recursivelyMapping(_ transform: (SVGElement) -> SVGElement) -> SVGElement {
 		transform(withChildren(children.map { $0.recursivelyMapping(transform) }))
 	}
@@ -169,8 +174,11 @@ private extension SVGElement {
 			return .svg(SVGViewportData(id: data.id, x: data.x, y: data.y, width: data.width, height: data.height, viewBox: data.viewBox, preserveAspectRatio: data.preserveAspectRatio, attributes: data.attributes, children: children, language: data.language, unknownAttributes: data.unknownAttributes))
 		case .unknown(let data):
 			return .unknown(SVGUnknownElementData(id: data.id, name: data.name, namespaceURI: data.namespaceURI, attributes: data.attributes, children: children, language: data.language, unknownAttributes: data.unknownAttributes))
+		case .text(var data):
+			data.inlineLinks = children
+			return .text(data)
 		case .foreignObject(let data):
-			return .foreignObject(SVGForeignObjectData(id: data.id, x: data.x, y: data.y, width: data.width, height: data.height, attributes: data.attributes, children: children, language: data.language, unknownAttributes: data.unknownAttributes))
+			return .foreignObject(data.replacing(children: children))
 		default:
 			return self
 		}
@@ -205,11 +213,13 @@ private extension SVGElement {
 		case .use(let data):
 			return .use(SVGUseData(id: data.id, href: data.href, x: data.x, y: data.y, width: data.width, height: data.height, attributes: attributes, language: data.language, unknownAttributes: data.unknownAttributes))
 		case .image(let data):
-			return .image(SVGImageData(id: data.id, x: data.x, y: data.y, width: data.width, height: data.height, href: data.href, attributes: attributes, language: data.language, unknownAttributes: data.unknownAttributes))
+			return .image(SVGImageData(id: data.id, x: data.x, y: data.y, width: data.width, height: data.height, href: data.href, attributes: attributes, language: data.language, unknownAttributes: data.unknownAttributes, preserveAspectRatio: data.preserveAspectRatio))
 		case .foreignObject(let data):
-			return .foreignObject(SVGForeignObjectData(id: data.id, x: data.x, y: data.y, width: data.width, height: data.height, attributes: attributes, children: data.children, language: data.language, unknownAttributes: data.unknownAttributes))
+			return .foreignObject(data.replacing(attributes: attributes))
 		case .text(let data):
-			return .text(SVGTextData(id: data.id, x: data.x, y: data.y, xValues: data.xValues, yValues: data.yValues, dxValues: data.dxValues, dyValues: data.dyValues, rotateValues: data.rotateValues, fontSize: data.fontSize, fontFamily: data.fontFamily, fontWeight: data.fontWeight, textAnchor: data.textAnchor, dominantBaseline: data.dominantBaseline, whiteSpace: data.whiteSpace, attributes: attributes, spans: data.spans, language: data.language, unknownAttributes: data.unknownAttributes))
+			var text = SVGTextData(id: data.id, x: data.x, y: data.y, xValues: data.xValues, yValues: data.yValues, dxValues: data.dxValues, dyValues: data.dyValues, rotateValues: data.rotateValues, fontSize: data.fontSize, fontFamily: data.fontFamily, fontWeight: data.fontWeight, textAnchor: data.textAnchor, dominantBaseline: data.dominantBaseline, whiteSpace: data.whiteSpace, attributes: attributes, spans: data.spans, language: data.language, unknownAttributes: data.unknownAttributes)
+			text.inlineLinks = data.inlineLinks
+			return .text(text)
 		}
 	}
 }

@@ -2,23 +2,30 @@ import Foundation
 
 /// Evaluates parsed SVG animation elements at a fixed document time.
 struct SVGAnimationTimeline {
-	private var time: TimeInterval
-	private var effectsByTargetID: [String: [SVGAnimationEffect]]
+	private struct Active {
+		let effect: SVGAnimationEffect
+		let window: SVGAnimationWindow
+	}
 
-	init(document: SVGDocument, time: TimeInterval) {
+	private var time: TimeInterval
+	private var effectsByTargetID: [String: [Active]] = [:]
+
+	init(document: SVGDocument, time: TimeInterval, plan: SVGAnimationPlan? = nil) {
 		self.time = max(0, time)
-		var effectsByTargetID: [String: [SVGAnimationEffect]] = [:]
-		for animation in document.animations {
-			guard let effect = SVGAnimationEffect(animation), let targetID = effect.targetID, !targetID.isEmpty else { continue }
-			effectsByTargetID[targetID, default: []].append(effect)
+		guard !document.animations.isEmpty else { return }
+		let schedule = plan ?? SVGAnimationPlan(document)
+		for (index, animation) in document.animations.enumerated() {
+			let target = schedule.tracks[index].targetID
+			guard !target.isEmpty, let window = schedule.windows[index].last(where: { $0.firstSample <= self.time }),
+				  let effect = SVGAnimationEffect(animation, document: document) else { continue }
+			effectsByTargetID[target, default: []].append(.init(effect: effect, window: window))
 		}
-		self.effectsByTargetID = effectsByTargetID
 	}
 
 	func applying(to element: SVGElement) -> SVGElement {
 		guard let effects = effectsByTargetID[element.animationTargetID], !effects.isEmpty else { return element }
-		return effects.reduce(element) { partial, effect in
-			effect.applying(to: partial, time: time)
+		return effects.reduce(element) { partial, active in
+			active.effect.applying(to: partial, time: time, window: active.window)
 		}
 	}
 }
@@ -28,8 +35,10 @@ private enum SVGAnimationEffect {
 	case animate(SVGAnimateData)
 	case animateTransform(SVGAnimateTransformData)
 	case set(SVGSetData)
+	case motion(SVGAnimateMotionData, SVGMeasuredPath)
+	case discard(SVGDiscardData)
 
-	init?(_ animation: SVGAnimationElement) {
+	init?(_ animation: SVGAnimationElement, document: SVGDocument) {
 		switch animation {
 		case .animate(let data):
 			self = .animate(data)
@@ -37,69 +46,138 @@ private enum SVGAnimationEffect {
 			self = .animateTransform(data)
 		case .set(let data):
 			self = .set(data)
-		case .animateMotion, .discard:
-			return nil
+		case .animateMotion(let data):
+			guard let path = SVGAnimationSampler.motionPath(data, document: document) else { return nil }
+			self = .motion(data, path)
+		case .discard(let data):
+			self = .discard(data)
 		}
 	}
 
-	var targetID: String? {
+	func applying(to element: SVGElement, time: TimeInterval, window: SVGAnimationWindow) -> SVGElement {
+		if case .discard = self { return element.modifyingAttributes { $0.display = .none } }
+		guard let interval = SVGAnimationInterval(window: window, time: time) else { return element }
 		switch self {
 		case .animate(let data):
-			data.target?.animationTargetID
-		case .animateTransform(let data):
-			data.target?.animationTargetID
-		case .set(let data):
-			data.target?.animationTargetID
-		}
-	}
-
-	func applying(to element: SVGElement, time: TimeInterval) -> SVGElement {
-		switch self {
-		case .animate(let data):
-			guard let attributeName = data.attributeName, let interval = SVGAnimationInterval(timing: data.timing, time: time), let sample = SVGAnimationSampler.sample(data, currentValue: element.animationAttributeValue(named: attributeName), progress: interval.progress) else {
-				return element
+			guard let attributeName = data.attributeName else { return element }
+			let current = element.animationAttributeValue(named: attributeName)
+			guard var sample = SVGAnimationSampler.sample(data, currentValue: current, progress: interval.progress) else { return element }
+			if case .number(let value) = sample {
+				// "to" interpolates from the underlying value and "by" adds
+				// a displacement, so neither should add the base twice.
+				let explicitStart = data.fromValue != nil || data.valueControl.values != nil
+				var adjusted = value
+				if explicitStart && data.addition.additive == .sum { adjusted += current?.number ?? 0 }
+				if data.addition.accumulate == .sum && interval.repeats > 0 && (explicitStart || data.byValue != nil),
+				   case .number(let end) = SVGAnimationSampler.sample(data, currentValue: current, progress: 1) {
+					let base = explicitStart ? 0 : (current?.number ?? 0)
+					adjusted += (end - base) * interval.repeats
+				}
+				guard adjusted.isFinite else { return element }
+				sample = .number(adjusted)
 			}
 			return element.settingAnimationAttribute(attributeName, to: sample, additive: data.addition.additive)
 		case .animateTransform(let data):
-			guard let interval = SVGAnimationInterval(timing: data.timing, time: time), let transform = SVGAnimationSampler.transformSample(data, progress: interval.progress) else {
+			guard let transform = SVGAnimationSampler.transformSample(data, progress: interval.progress) else {
 				return element
 			}
 			return element.settingAnimationAttribute("transform", to: .transform(transform), additive: data.addition.additive)
 		case .set(let data):
-			guard data.timing.isSetActive(at: time), let attributeName = data.attributeName, let toValue = data.toValue else {
-				return element
-			}
-			return element.settingAnimationAttribute(attributeName, to: .string(toValue), additive: .replace)
+			guard let name = data.attributeName, let to = data.toValue else { return element }
+			let value = SVGAnimationParser.number(to).map(SVGAnimationSample.number) ?? .string(to)
+			return element.settingAnimationAttribute(name, to: value, additive: .replace)
+		case .motion(let data, let path):
+			guard let motion = SVGAnimationSampler.motion(data, path: path, interval: interval) else { return element }
+			return element.modifyingAttributes { $0.transform = $0.transform.concatenating(motion) }
+		case .discard: return element
 		}
 	}
 }
 
-/// A simple active interval and normalized progress for clock-based SVG animations.
+/// Sample a clock-based interval. A new repeat starts at progress zero,
+/// while a frozen integral end keeps the preceding repeat at progress one.
 private struct SVGAnimationInterval {
-	var progress: Double
+	let progress: Double
+	let repeats: Double
 
-	init?(timing: SVGAnimationTimingData, time: TimeInterval) {
-		guard let begin = timing.begin.clockSeconds.first else { return nil }
-		guard time >= begin else { return nil }
-		let elapsed = time - begin
-		guard let duration = timing.dur.clockSeconds, duration > 0 else {
+	init?(window selected: SVGAnimationWindow, time: TimeInterval) {
+		guard time.isFinite else { return nil }
+		let duration = selected.duration, span = selected.span
+		let limit = min(selected.end - selected.start, span)
+		let frozen = time >= selected.end || time - selected.start >= span
+		if frozen && !selected.freezes { return nil }
+		let elapsed = frozen ? limit : time - selected.start
+		guard elapsed.isFinite, elapsed >= 0 else { return nil }
+		let cycles = elapsed / duration
+		guard cycles.isFinite else { return nil }
+		let completed = floor(cycles)
+		if frozen && completed > 0 && cycles == completed {
+			repeats = completed - 1
 			progress = 1
-			return
+		} else {
+			repeats = completed
+			progress = cycles - completed
 		}
-		let activeDuration = timing.activeDuration(simpleDuration: duration)
-		if let activeDuration, elapsed > activeDuration {
-			return nil
-		}
-		if let activeDuration, elapsed == activeDuration {
-			progress = 1
-			return
-		}
-		progress = max(0, min(1, elapsed.truncatingRemainder(dividingBy: duration) / duration))
 	}
 }
+
 
 /// Interpolates raw SVG animation value attributes into renderer samples.
 private enum SVGAnimationSampler {
+	static func motionPath(_ data: SVGAnimateMotionData, document: SVGDocument) -> SVGMeasuredPath? {
+		let path: Path
+		if let href = data.mpath?.href {
+			guard let target = document.pathForReference(href) else { return nil }
+			path = target
+		} else if let commands = data.path {
+			path = SVGPathDataParser.parse(commands)
+		} else {
+			func point(_ text: String) -> Point? {
+				guard let pair = SVGListParser.parse(text, itemParser: SVGNumberParser.parse), pair.count == 2 else { return nil }
+				return Point(pair[0], pair[1])
+			}
+			if let list = data.valueControl.values {
+				let points = list.compactMap(point)
+				guard points.count == list.count else { return nil }
+				path = .polyline(points)
+			} else {
+				let start = data.fromValue.flatMap(point) ?? Point(0, 0)
+				if let end = data.toValue.flatMap(point) { path = .line(from: start, to: end) }
+				else if let by = data.byValue.flatMap(point) { path = .line(from: start, to: start + by) }
+				else { return nil }
+			}
+		}
+		// Motion and text layout use the same path measurement in
+		// Chromium. A finer length table shifts the animated position
+		// even though it estimates the mathematical length more closely.
+		return SVGMeasuredPath(path.cgPath, tolerance: 0.5)
+	}
+
+	static func motion(_ data: SVGAnimateMotionData, path: SVGMeasuredPath, interval: SVGAnimationInterval) -> Transform? {
+		var fraction = interval.progress
+		if let raw = data.keyPoints, data.valueControl.calcMode != .paced, data.valueControl.calcMode != nil {
+			let parts = raw.split(separator: ";", omittingEmptySubsequences: false)
+			let points = parts.compactMap { SVGNumberParser.parse(String($0)) }
+			guard points.count == parts.count, points.count > 1, points.allSatisfy({ (0...1).contains($0) }),
+				  data.valueControl.keyTimes.validValues(expectedCount: points.count) != nil,
+				  case .number(let value) = numericSample(points, progress: fraction, valueControl: data.valueControl) else { return nil }
+			fraction = value
+		}
+		let sample = path.sample(distance: fraction * path.length)
+		var point = sample.point
+		if data.addition.accumulate == .sum {
+			point = point + path.sample(distance: path.length).point * interval.repeats
+		}
+		guard point.x.isFinite && point.y.isFinite else { return nil }
+		let angle: Double
+		switch data.rotate {
+		case "auto": angle = sample.angle
+		case "auto-reverse": angle = sample.angle + .pi
+		default: angle = (data.rotate.flatMap(SVGNumberParser.parse) ?? 0) * .pi / 180
+		}
+		return Transform.identity.translatedBy(x: point.x, y: point.y).rotated(by: angle)
+	}
+
 	static func sample(_ animation: SVGAnimateData, currentValue: SVGAnimationAttributeValue?, progress: Double) -> SVGAnimationSample? {
 		let values = valueList(values: animation.valueControl.values, from: animation.fromValue, to: animation.toValue, by: animation.byValue, currentValue: currentValue)
 		guard !values.isEmpty else { return nil }
@@ -147,6 +225,17 @@ private enum SVGAnimationSampler {
 
 	private static func numericSample(_ values: [Double], progress: Double, valueControl: SVGAnimationValueControlData) -> SVGAnimationSample? {
 		guard values.count >= 2 else { return values.first.map(SVGAnimationSample.number) }
+		if valueControl.calcMode == .paced {
+			let lengths = zip(values, values.dropFirst()).map { abs($1 - $0) }
+			var distance = progress * lengths.reduce(0, +)
+			for (i, length) in lengths.enumerated() {
+				if length > 0, distance <= length {
+					return .number(SVGAnimationMath.lerp(values[i], values[i + 1], distance / length))
+				}
+				distance -= length
+			}
+			return values.last.map(SVGAnimationSample.number)
+		}
 		if valueControl.calcMode == .discrete {
 			return .number(values[SVGAnimationSegment.discreteIndex(progress: progress, valueCount: values.count, valueControl: valueControl)])
 		}
@@ -283,48 +372,7 @@ private enum SVGAnimationParser {
 			let id = trimmed.dropFirst(4).dropLast().trimmingCharacters(in: .whitespacesAndNewlines)
 			return .url(String(id))
 		}
-		return color(trimmed).map(SVGPaint.color)
-	}
-
-	static func color(_ value: String) -> Color? {
-		let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-		if trimmed.hasPrefix("#") {
-			return hexColor(trimmed)
-		}
-		switch trimmed {
-		case "black":
-			return .black
-		case "white":
-			return .white
-		case "red":
-			return .red
-		case "green":
-			return .green
-		case "blue":
-			return .blue
-		case "gray", "grey":
-			return .gray
-		case "transparent":
-			return .clear
-		default:
-			return nil
-		}
-	}
-
-	private static func hexColor(_ value: String) -> Color? {
-		let hex = String(value.dropFirst())
-		if hex.count == 3 {
-			let values = hex.map(String.init).compactMap { Int($0 + $0, radix: 16) }
-			guard values.count == 3 else { return nil }
-			return Color(Double(values[0]) / 255, Double(values[1]) / 255, Double(values[2]) / 255)
-		}
-		if hex.count == 6 {
-			let scanner = Scanner(string: hex)
-			var value: UInt64 = 0
-			guard scanner.scanHexInt64(&value) else { return nil }
-			return Color(Double((value >> 16) & 0xff) / 255, Double((value >> 8) & 0xff) / 255, Double(value & 0xff) / 255)
-		}
-		return nil
+		return SVGParser.cssColor(trimmed).map(SVGPaint.color)
 	}
 }
 
@@ -347,9 +395,10 @@ private enum SVGAnimationMath {
 		var low = 0.0
 		var high = 1.0
 		var t = x
-		for _ in 0..<16 {
+		for _ in 0..<32 {
 			t = (low + high) / 2
 			let sampleX = cubicBezier(t, 0, spline.x1, spline.x2, 1)
+			if abs(sampleX - x) < 1e-12 { break }
 			if sampleX < x {
 				low = t
 			} else {
@@ -525,7 +574,7 @@ private extension SVGElement {
 	}
 
 	private func settingAnimationNumericAttribute(_ name: String, to sample: SVGAnimationSample) -> SVGElement? {
-		guard case .number(let value) = sample else { return nil }
+		guard case .number(let value) = sample, value.isFinite, animationNumericAttribute(named: name) != nil else { return nil }
 		switch self {
 		case .rect(let data):
 			return .rect(SVGRectData(id: data.id, x: name == "x" ? value : data.x, y: name == "y" ? value : data.y, width: name == "width" ? value : data.width, height: name == "height" ? value : data.height, rx: name == "rx" ? value : data.rx, ry: name == "ry" ? value : data.ry, attributes: data.attributes, rxIsAuto: data.rxIsAuto, ryIsAuto: data.ryIsAuto, language: data.language, unknownAttributes: data.unknownAttributes))
@@ -540,9 +589,10 @@ private extension SVGElement {
 		case .use(let data):
 			return .use(SVGUseData(id: data.id, href: data.href, x: name == "x" ? value : data.x, y: name == "y" ? value : data.y, width: name == "width" ? value : data.width, height: name == "height" ? value : data.height, attributes: data.attributes, language: data.language, unknownAttributes: data.unknownAttributes))
 		case .image(let data):
-			return .image(SVGImageData(id: data.id, x: name == "x" ? value : data.x, y: name == "y" ? value : data.y, width: name == "width" ? value : data.width, height: name == "height" ? value : data.height, href: data.href, attributes: data.attributes, language: data.language, unknownAttributes: data.unknownAttributes))
+			return .image(SVGImageData(id: data.id, x: name == "x" ? value : data.x, y: name == "y" ? value : data.y, width: name == "width" ? value : data.width, height: name == "height" ? value : data.height, href: data.href, attributes: data.attributes, language: data.language, unknownAttributes: data.unknownAttributes, preserveAspectRatio: data.preserveAspectRatio))
 		case .foreignObject(let data):
-			return .foreignObject(SVGForeignObjectData(id: data.id, x: name == "x" ? value : data.x, y: name == "y" ? value : data.y, width: name == "width" ? value : data.width, height: name == "height" ? value : data.height, attributes: data.attributes, children: data.children, language: data.language, unknownAttributes: data.unknownAttributes))
+			return .foreignObject(data.replacing(x: name == "x" ? value : nil, y: name == "y" ? value : nil,
+				width: name == "width" ? value : nil, height: name == "height" ? value : nil))
 		case .text(let data):
 			return .text(SVGTextData(id: data.id, x: name == "x" ? value : data.x, y: name == "y" ? value : data.y, xValues: data.xValues, yValues: data.yValues, dxValues: data.dxValues, dyValues: data.dyValues, rotateValues: data.rotateValues, fontSize: name == "font-size" ? value : data.fontSize, fontFamily: data.fontFamily, fontWeight: data.fontWeight, textAnchor: data.textAnchor, dominantBaseline: data.dominantBaseline, whiteSpace: data.whiteSpace, attributes: data.attributes, spans: data.spans, language: data.language, unknownAttributes: data.unknownAttributes))
 		case .path, .polygon, .polyline, .group, .switch, .link, .unknown:
@@ -585,9 +635,9 @@ private extension SVGElement {
 		case .use(let data):
 			return .use(SVGUseData(id: data.id, href: data.href, x: data.x, y: data.y, width: data.width, height: data.height, attributes: attributes, language: data.language, unknownAttributes: data.unknownAttributes))
 		case .image(let data):
-			return .image(SVGImageData(id: data.id, x: data.x, y: data.y, width: data.width, height: data.height, href: data.href, attributes: attributes, language: data.language, unknownAttributes: data.unknownAttributes))
+			return .image(SVGImageData(id: data.id, x: data.x, y: data.y, width: data.width, height: data.height, href: data.href, attributes: attributes, language: data.language, unknownAttributes: data.unknownAttributes, preserveAspectRatio: data.preserveAspectRatio))
 		case .foreignObject(let data):
-			return .foreignObject(SVGForeignObjectData(id: data.id, x: data.x, y: data.y, width: data.width, height: data.height, attributes: attributes, children: data.children, language: data.language, unknownAttributes: data.unknownAttributes))
+			return .foreignObject(data.replacing(attributes: attributes))
 		case .text(let data):
 			return .text(SVGTextData(id: data.id, x: data.x, y: data.y, xValues: data.xValues, yValues: data.yValues, dxValues: data.dxValues, dyValues: data.dyValues, rotateValues: data.rotateValues, fontSize: data.fontSize, fontFamily: data.fontFamily, fontWeight: data.fontWeight, textAnchor: data.textAnchor, dominantBaseline: data.dominantBaseline, whiteSpace: data.whiteSpace, attributes: attributes, spans: data.spans, language: data.language, unknownAttributes: data.unknownAttributes))
 		}
@@ -636,7 +686,7 @@ private extension SVGAnimationSample {
 	}
 }
 
-private extension SVGAnimationTarget {
+extension SVGAnimationTarget {
 	var animationTargetID: String? {
 		switch self {
 		case .parent(let id):
@@ -647,40 +697,7 @@ private extension SVGAnimationTarget {
 	}
 }
 
-private extension SVGAnimationTimingData {
-	func isSetActive(at time: TimeInterval) -> Bool {
-		guard let begin = begin.clockSeconds.first, time >= begin else { return false }
-		guard let duration = dur.clockSeconds, duration > 0 else { return true }
-		if let activeDuration = activeDuration(simpleDuration: duration) {
-			return time - begin <= activeDuration
-		}
-		return true
-	}
-
-	func activeDuration(simpleDuration: TimeInterval) -> TimeInterval? {
-		var duration: TimeInterval? = simpleDuration
-		switch repeatCount {
-		case .number(_, let value):
-			duration = value > 0 ? simpleDuration * value : 0
-		case .indefinite:
-			duration = nil
-		case .unresolved, .none:
-			break
-		}
-		if let repeatDuration = repeatDur?.clockSeconds {
-			duration = duration.map { Swift.min($0, repeatDuration) } ?? repeatDuration
-		}
-		return duration
-	}
-}
-
-private extension Array where Element == SVGAnimationTimeValue {
-	var clockSeconds: [TimeInterval] {
-		compactMap(\.clockSeconds)
-	}
-}
-
-private extension SVGAnimationTimeValue {
+extension SVGAnimationTimeValue {
 	var clockSeconds: TimeInterval? {
 		if case .clock(_, let seconds) = self {
 			return seconds

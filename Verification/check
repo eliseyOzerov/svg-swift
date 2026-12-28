@@ -1,0 +1,25 @@
+#!/bin/bash
+set -euo pipefail
+start="$PWD"
+cd "$(dirname "$0")"
+rt="$HOME/.cache/codex-runtimes/codex-primary-runtime/dependencies"
+if [[ -x "$rt/python/bin/python3" ]]; then py="$rt/python/bin/python3"; else py=python3; fi
+if [[ -d "$rt/node/node_modules" ]]; then export NODE_PATH="${NODE_PATH:-$rt/node/node_modules}"; fi
+shell="$HOME/Library/Caches/ms-playwright/chromium_headless_shell-1223/chrome-headless-shell-mac-arm64/chrome-headless-shell"
+if [[ -x "$shell" ]]; then export GOLDEN_CHROME="${GOLDEN_CHROME:-$shell}"; fi
+if [[ "$#" == 1 && "$1" == --events ]]; then
+    exec "${GOLDEN_PYTHON:-$py}" -B "$PWD/events.py"
+fi
+if [[ "$#" == 1 && "$1" == --blur ]]; then
+    exec "${GOLDEN_PYTHON:-$py}" -B "$PWD/blur.py"
+fi
+if [[ "${1:-}" == --origin || "${1:-}" == --tiles || "${1:-}" == --mobile ]]; then
+    script="$PWD/origin.py"
+    if [[ "$1" == --tiles ]]; then script="$PWD/tiled.py"; fi
+    if [[ "$1" == --mobile ]]; then script="$PWD/mobile.py"; fi
+    shift
+    cd "$start"
+    exec "${GOLDEN_PYTHON:-$py}" -B "$script" "$@"
+fi
+if [[ $# != 0 ]]; then echo "Usage: Verification/check [--origin RUN [--reuse CACHE] | --tiles RUN | --mobile RUN [--compare IPHONE] | --blur | --events]" >&2; exit 2; fi
+exec "${GOLDEN_PYTHON:-$py}" -B run.py

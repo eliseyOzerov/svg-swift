@@ -35,6 +35,18 @@ public struct SVGPaintAttributes: Equatable, Sendable {
 	public var markerEnd: SVGMarkerReference
 	public var pointerEvents: SVGPointerEvents
 
+	// Resolved layout properties used by both hit testing and rendering.
+	var textStyle = SVGTextStyle()
+	var overflowVisible = false
+	var pathLength: Double?
+	var cursor: String?
+	var viewportClip: SVGViewportClip?
+
+	var nonScalingStroke: Bool {
+		if case .effects(let components, _) = vectorEffect { return components.contains(.nonScalingStroke) }
+		return false
+	}
+
 	public init(
 		color: Color = .black,
 		fill: SVGPaint = .color(.black),

@@ -214,6 +214,7 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 	private var currentMergePrimitiveIndex: Int?
 	private var inMask = false
 	private var currentMaskID: String?
+	private var maskUsesAlpha = false
 	private var currentMaskX: Double = -0.1
 	private var currentMaskY: Double = -0.1
 	private var currentMaskWidth: Double = 1.2
@@ -228,13 +229,13 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 	private var clipPathAttributeStack: [SVGPaintAttributes] = []
 	private var inText = false
 	private var textBuilder: SVGTextBuilder?
-	private var currentSpanAttrs: SVGPaintAttributes?
-	private var currentSpanPositioning: SVGTextSpanPositioning = .empty
-	private var textPathStack: [SVGTextPathData] = []
+	private var textScopes: [SVGTextScope] = []
 	private var xmlSpaceStack: [SVGXMLSpaceMode] = [.default]
 	private var inStyleElement = false
 	private var styleText = ""
-	private var styleSheet: [String: [String: String]] = [:]
+	private var styleSheet = SVGStyleSheet()
+	private var hasCollectedStyles = false
+	private var preferredStyleTitle: String?
 	private var styleMediaApplies = true
 	private var characterBuffer = ""
 	private var currentTitle: SVGTitleBuilder?
@@ -252,7 +253,8 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 	private var scripts: [SVGScriptData] = []
 	private var namespaceStack: [SVGNamespaceContext] = [.empty]
 	private var languageStack: [String?] = [nil]
-	private var viewportContextStack: [SVGLengthContext] = [.default]
+	// Viewport dimensions and child user units differ under a viewBox.
+	private var viewportContextStack: [(viewport: SVGLengthContext, user: SVGLengthContext)] = [(.default, .default)]
 	private var parsedElementStack: [SVGParsedElement] = []
 
 	public init(supportedExtensions: Set<String> = [], languagePreferences: [String] = []) {
@@ -272,6 +274,19 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		parser.delegate = self
 		guard parser.parse() else { return nil }
 
+		// Styles apply even to elements preceding the sheet. Replay only
+		// documents that contain author rules, using the same XML delegate
+		// so skipped subtrees, media and namespaces keep their semantics.
+		if !styleSheet.isEmpty {
+			let rules = styleSheet
+			reset()
+			styleSheet = rules
+			hasCollectedStyles = true
+			let styled = XMLParser(data: data)
+			styled.delegate = self
+			guard styled.parse() else { return nil }
+		}
+
 		let resolvedViewBox: Rect
 		if !viewBox.isZero {
 			resolvedViewBox = viewBox
@@ -280,7 +295,7 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		} else {
 			resolvedViewBox = Rect(x: 0, y: 0, width: 100, height: 100)
 		}
-		return SVGDocument(
+		var document = SVGDocument(
 			id: rootID,
 			viewBox: resolvedViewBox,
 			preserveAspectRatio: rootPreserveAspectRatio,
@@ -301,6 +316,8 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 			animations: animations,
 			scripts: scripts
 		)
+		document.rootAttributes = rootPaintAttributes
+		return document
 	}
 
 	public func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) {
@@ -315,7 +332,8 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		languageStack.append(parseLanguage(attributes, inherited: inheritedLanguage))
 
 		let expandedName = namespaceContext.expandedElementName(for: elementName)
-		let parsedElement = SVGParsedElement(localName: expandedName.localName, namespaceURI: expandedName.namespaceURI)
+		let parsedElement = SVGParsedElement(localName: expandedName.localName, namespaceURI: expandedName.namespaceURI,
+			subject: hasCollectedStyles ? SVGStyleSheet.Subject(expandedName.localName, attributes) : nil)
 		parsedElementStack.append(parsedElement)
 		if currentTitle != nil {
 			parsedElementStack[parsedElementStack.count - 1].role = .titleContent
@@ -334,7 +352,10 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 			parsedElementStack[parsedElementStack.count - 1].role = .scriptContent
 			return
 		}
-		guard parsedElement.isSVGElement else { return }
+		guard parsedElement.isSVGElement else {
+			parseForeignBlock(parsedElement, attributes: attributes)
+			return
+		}
 		let elementName = parsedElement.localName
 		if parsedElement.hasSkippedAncestor(in: parsedElementStack.dropLast()) {
 			parsedElementStack[parsedElementStack.count - 1].role = .skipped
@@ -348,6 +369,19 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 			switchBuilder.switchHasSelectedChild = true
 		}
 
+		// Record exactly one routing entry per top-level primitive.
+		// Children such as feFuncR change the primitive already in place.
+		let previousCount = currentFilter?.primitives.count
+		defer {
+			if let previousCount, let count = currentFilter?.primitives.count, count > previousCount {
+				let step = filterStep(attributes)
+				currentFilter?.steps.append(step)
+			}
+		}
+
+		if inText, ["title", "desc", "metadata", "script"].contains(elementName) {
+			appendBufferedTextSpan(language: parentLanguageForCurrentElement)
+		}
 		switch elementName {
 		case "svg":
 			if parsedElement.hasSVGAncestor(in: parsedElementStack.dropLast()) {
@@ -369,7 +403,7 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 			parsedElementStack[parsedElementStack.count - 1].role = .skipped
 		case "a":
 			parseLinkStart(attributes)
-			parsedElementStack[parsedElementStack.count - 1].role = .linkContainer
+			parsedElementStack[parsedElementStack.count - 1].role = inText ? .textLink : .linkContainer
 		case "title":
 			parseTitleStart(attributes)
 			parsedElementStack[parsedElementStack.count - 1].role = .title
@@ -403,6 +437,11 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		case "style":
 			inStyleElement = true
 			styleMediaApplies = styleMediaMatches(attributes["media"])
+			if let type = attributes["type"], !type.isEmpty, type.lowercased() != "text/css" { styleMediaApplies = false }
+			if styleMediaApplies, let title = attributes["title"], !title.isEmpty {
+				if preferredStyleTitle == nil { preferredStyleTitle = title }
+				styleMediaApplies = title == preferredStyleTitle
+			}
 			styleText = ""
 		case "linearGradient":
 			parseLinearGradientStart(attributes)
@@ -421,11 +460,22 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 			clipPathAttributeStack.append(parsePaintAttributes(attributes))
 			inClipPath = true
 		case "filter":
-			currentFilter = SVGFilterDef(
+			var filter = SVGFilterDef(
 				id: attributes["id"] ?? "",
 				filterUnits: parseFilterUnits(attributes["filterUnits"]),
 				primitiveUnits: parseFilterPrimitiveUnits(attributes["primitiveUnits"])
 			)
+			filter.template = parseRawHref(attributes)
+			filter.linearRGB = filterInterpolation(attributes, fallback: true)
+			if filter.filterUnits == .objectBoundingBox {
+				filter.objectBoundingBoxRegion = parseFilterRegion(attributes)
+			} else {
+				let region = filterRegion(attributes, relative: false, defaults: true)
+				if let x = region.x, let y = region.y, let width = region.width, let height = region.height {
+					filter.userSpaceRegion = Rect(x: x, y: y, width: width, height: height)
+				}
+			}
+			currentFilter = filter
 		case "feBlend":
 			currentFilter?.primitives.append(.blend(
 				input: attributes["in"],
@@ -495,8 +545,8 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 				elevation: attributes["elevation"].flatMap(parseNumber) ?? 0
 			))
 		case "feFlood":
-			let color = attributes["flood-color"].flatMap { parseColor($0) } ?? .black
-			let opacity = attributes["flood-opacity"].flatMap(parseAlphaValue) ?? 1
+			let color = cascadedProperty("flood-color", attributes).flatMap { parseColor($0) } ?? .black
+			let opacity = cascadedProperty("flood-opacity", attributes).flatMap(parseAlphaValue) ?? 1
 			currentFilter?.primitives.append(.flood(color: color.withAlpha(color.alpha * opacity)))
 		case "feFuncR":
 			setComponentTransferFunction(parseComponentTransferFunction(attributes), for: .red)
@@ -507,6 +557,8 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		case "feFuncA":
 			setComponentTransferFunction(parseComponentTransferFunction(attributes), for: .alpha)
 		case "feGaussianBlur":
+			currentFilter?.blurInput = attributes["in"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+			currentFilter?.hasCustomBlurSubregion = ["x", "y", "width", "height"].contains { attributes[$0] != nil }
 			let stdDeviation = parseNumberOptionalNumber(attributes["stdDeviation"], defaultValue: 0)
 			currentFilter?.primitives.append(.gaussianBlur(
 				stdDeviationX: stdDeviation.first,
@@ -583,8 +635,8 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 			let dx = attributes["dx"].flatMap(parseNumber) ?? 2
 			let dy = attributes["dy"].flatMap(parseNumber) ?? 2
 			let stdDeviation = parseNumberOptionalNumber(attributes["stdDeviation"], defaultValue: 2)
-			let color = attributes["flood-color"].flatMap { parseColor($0) } ?? .black
-			let opacity = attributes["flood-opacity"].flatMap(parseAlphaValue) ?? 1
+			let color = cascadedProperty("flood-color", attributes).flatMap { parseColor($0) } ?? .black
+			let opacity = cascadedProperty("flood-opacity", attributes).flatMap(parseAlphaValue) ?? 1
 			currentFilter?.primitives.append(.dropShadow(
 				dx: dx,
 				dy: dy,
@@ -595,6 +647,7 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		case "mask":
 			inMask = true
 			currentMaskID = attributes["id"]
+			maskUsesAlpha = cascadedProperty("mask-type", attributes)?.lowercased() == "alpha"
 			currentMaskUnits = parseMaskUnits(attributes["maskUnits"])
 			currentMaskContentUnits = parseMaskContentUnits(attributes["maskContentUnits"])
 			currentMaskX = parseMaskCoord(attributes["x"] ?? "-10%", units: currentMaskUnits, percentageBasis: .horizontal)
@@ -639,12 +692,17 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 	}
 
 	public func parser(_ parser: XMLParser, foundCharacters string: String) {
+		if let index = parsedElementStack.last?.blockIndex,
+			let container = currentOpenContainerBuilder, container.blocks.indices.contains(index) {
+			container.blocks[index].text.append(string)
+			return
+		}
 		characterBuffer += string
 	}
 
 	public func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
 		guard let string = String(data: CDATABlock, encoding: .utf8) else { return }
-		characterBuffer += string
+		self.parser(parser, foundCharacters: string)
 	}
 
 	public func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName: String?) {
@@ -692,7 +750,8 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		case "switch":
 			finalizeContainerElement()
 		case "a":
-			finalizeContainerElement()
+			if parsedElement.role == .textLink { finalizeTextScope() }
+			else { finalizeContainerElement() }
 		case "foreignObject":
 			finalizeContainerElement()
 		case "title":
@@ -706,8 +765,8 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		case "style":
 			styleText += characterBuffer
 			characterBuffer = ""
-			if styleMediaApplies {
-				parseStyleSheet(styleText)
+			if styleMediaApplies && !hasCollectedStyles {
+				styleSheet.append(styleText)
 			}
 			inStyleElement = false
 			styleMediaApplies = true
@@ -759,6 +818,7 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		case "mask":
 			if let id = currentMaskID {
 				defs.masks[id] = SVGMaskDef(id: id, x: currentMaskX, y: currentMaskY, width: currentMaskWidth, height: currentMaskHeight, maskUnits: currentMaskUnits, maskContentUnits: currentMaskContentUnits, children: maskElements)
+				defs.masks[id]?.usesAlpha = maskUsesAlpha
 			}
 			inMask = false
 			currentMaskID = nil
@@ -770,10 +830,8 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 			currentMaskContentUnits = .userSpaceOnUse
 		case "text":
 			finalizeText()
-		case "tspan":
-			finalizeTSpan()
-		case "textPath":
-			finalizeTextPath()
+		case "tspan", "textPath":
+			finalizeTextScope()
 		case "animateMotion":
 			if !animateMotionIndexStack.isEmpty {
 				_ = animateMotionIndexStack.popLast()
@@ -835,13 +893,13 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		clipPathAttributeStack = []
 		inText = false
 		textBuilder = nil
-		currentSpanAttrs = nil
-		currentSpanPositioning = .empty
-		textPathStack = []
+		textScopes = []
 		xmlSpaceStack = [.default]
 		inStyleElement = false
 		styleText = ""
-		styleSheet = [:]
+		styleSheet = SVGStyleSheet()
+		hasCollectedStyles = false
+		preferredStyleTitle = nil
 		styleMediaApplies = true
 		characterBuffer = ""
 		currentTitle = nil
@@ -859,7 +917,7 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		scripts = []
 		namespaceStack = [.empty]
 		languageStack = [nil]
-		viewportContextStack = [.default]
+		viewportContextStack = [(.default, .default)]
 		parsedElementStack = []
 	}
 
@@ -945,7 +1003,8 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 			unknownAttributes: parseUnknownAttributes(attributes, known: ["x", "y", "width", "height", "viewBox", "preserveAspectRatio", "refX", "refY"])
 		)
 		symbolElementStack.append(builder)
-		pushViewportContext(width: width, height: height, base: viewportContext)
+		let box = attributes["viewBox"].flatMap(parseViewBox)
+		pushViewportContext(width: width, height: height, base: viewportContext, viewBox: box)
 	}
 
 	private func parseSwitchStart(_ attributes: [String: String]) {
@@ -967,12 +1026,12 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 	}
 
 	private func parseLinkStart(_ attributes: [String: String]) {
-		let attrs = parsePaintAttributes(attributes)
+		let attrs = inText ? beginTextScope(attributes) : parsePaintAttributes(attributes)
 		let id = resolveID(attributes["id"], elementName: "A")
 		setCurrentParsedElementID(id)
 		let builder = SVGElementBuilder(
 			kind: .link(
-				href: hasOpenLinkAncestor ? nil : parseRawHref(attributes),
+				href: hasOpenLinkAncestor || textScopes.last?.inlineLinkIndex != nil ? nil : parseRawHref(attributes),
 				target: attributes["target"] ?? "_self",
 				download: attributes["download"],
 				ping: attributes["ping"],
@@ -987,7 +1046,15 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 			language: currentLanguage,
 			unknownAttributes: parseUnknownAttributes(attributes, known: ["href", "xlink:href", "target", "download", "ping", "rel", "hreflang", "type", "referrerpolicy", "xlink:title"])
 		)
-		if !patternStack.isEmpty {
+		if let textBuilder {
+			// A text anchor participates in shaping and character indexing.
+			// Its target spans the text fragments up to the matching end tag.
+			let index = textScopes.last?.inlineLinkIndex ?? textBuilder.inlineLinks.count
+			if index == textBuilder.inlineLinks.count { textBuilder.inlineLinks.append(builder.buildElement()) }
+			let scope = SVGTextScope(attributes: attrs, path: textScopes.last?.path, positioning: .empty,
+									 start: textBuilder.characterCount, inlineLinkIndex: index)
+			textScopes.append(scope)
+		} else if !patternStack.isEmpty {
 			patternElementStack.append(builder)
 		} else if !markerStack.isEmpty {
 			markerElementStack.append(builder)
@@ -1063,7 +1130,8 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		} else if !inClipPath && !inMask {
 			elementStack.append(builder)
 		}
-		pushViewportContext(width: width, height: height, base: viewportContext)
+		let box = attributes["viewBox"].flatMap(parseViewBox)
+		pushViewportContext(width: width, height: height, base: viewportContext, viewBox: box)
 	}
 
 	private func parseLinearGradientStart(_ attributes: [String: String]) {
@@ -1079,6 +1147,7 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		if let v = attributes["y2"] { gradient.y2 = parseGradientCoord(v, units: units, percentageBasis: .vertical) }
 		if let transform = attributes["gradientTransform"] { gradient.gradientTransform = parseTransform(transform) }
 		if let spreadMethod = parseGradientSpreadMethod(attributes["spreadMethod"]) { gradient.spreadMethod = spreadMethod }
+		gradient.colorInterpolation = parsePaintAttributes(attributes).colorInterpolation
 		gradient.href = parseHref(attributes)
 		currentLinearGradient = gradient
 		currentGradientStops = []
@@ -1101,6 +1170,7 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		if let v = attributes["fr"], let radius = parseNonnegativeGradientCoord(v, units: units, percentageBasis: .normalizedDiagonal) { gradient.fr = radius }
 		if let transform = attributes["gradientTransform"] { gradient.gradientTransform = parseTransform(transform) }
 		if let spreadMethod = parseGradientSpreadMethod(attributes["spreadMethod"]) { gradient.spreadMethod = spreadMethod }
+		gradient.colorInterpolation = parsePaintAttributes(attributes).colorInterpolation
 		gradient.href = parseHref(attributes)
 		currentRadialGradient = gradient
 		currentGradientStops = []
@@ -1147,7 +1217,7 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		)
 		setCurrentParsedElementID(marker.id)
 		markerStack.append(marker)
-		pushViewportContext(width: markerWidth, height: markerHeight, base: currentViewportContext)
+		pushViewportContext(width: markerWidth, height: markerHeight, base: currentViewportContext, viewBox: attributes["viewBox"].flatMap(parseViewBox))
 	}
 
 	private func parseGradientStop(_ attributes: [String: String]) {
@@ -1155,15 +1225,8 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		let offset = max(parsedOffset, currentGradientStops.last?.offset ?? 0)
 		var style = SVGGradientStopStyle()
 		applyGradientStopProperties(attributes, to: &style)
-		if let className = attributes["class"] {
-			for cls in className.split(separator: " ") {
-				if let cssProps = styleSheet[String(cls)] {
-					applyGradientStopProperties(cssProps, to: &style)
-				}
-			}
-		}
-		if let inlineStyle = attributes["style"] {
-			applyGradientStopProperties(parseInlineCSS(inlineStyle), to: &style)
+		for properties in authorDeclarations(attributes) {
+			applyGradientStopProperties(properties, to: &style)
 		}
 		currentGradientStops.append(SVGGradientStop(offset: offset, color: style.stopColor.resolved(with: style.currentColor), opacity: style.opacity, stopColor: style.stopColor, currentColor: style.currentColor))
 	}
@@ -1198,14 +1261,7 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 	}
 
 	private func parseGradientStopOffset(_ value: String) -> Double? {
-		let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-		let parsed: Double?
-		if trimmed.hasSuffix("%") {
-			parsed = parseNumber(String(trimmed.dropLast())).map { $0 / 100 }
-		} else {
-			parsed = parseNumber(trimmed)
-		}
-		return parsed.map { min(max($0, 0), 1) }
+		parseAlphaValue(value)
 	}
 
 	private func parseGradientCoord(_ value: String, units: SVGGradientUnits, percentageBasis: SVGLengthPercentageBasis) -> Double {
@@ -1273,6 +1329,46 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		if units == .userSpaceOnUse {
 			return parseDimension(value, context: currentViewportContext, percentageBasis: percentageBasis)
 		}
+		return parseBoundingBoxCoordinate(value)
+	}
+
+	private func filterInterpolation(_ attributes: [String: String], fallback: Bool) -> Bool {
+		switch cascadedProperty("color-interpolation-filters", attributes)?.lowercased() {
+		case "srgb": false
+		case "linearrgb", "auto": true
+		default: fallback
+		}
+	}
+
+	private func filterRegion(_ attributes: [String: String], relative: Bool, defaults: Bool) -> SVGFilterRegion {
+		func length(_ key: String, _ basis: SVGLengthPercentageBasis, _ fallback: String) -> Double? {
+			guard let value = attributes[key] ?? (defaults ? fallback : nil) else { return nil }
+			return relative ? parseBoundingBoxCoordinate(value) :
+				parseDimension(value, context: userSpaceContext, percentageBasis: basis)
+		}
+		return SVGFilterRegion(x: length("x", .horizontal, "-10%"), y: length("y", .vertical, "-10%"),
+			width: length("width", .horizontal, "120%"), height: length("height", .vertical, "120%"))
+	}
+
+	private func filterStep(_ attributes: [String: String]) -> SVGFilterStep {
+		SVGFilterStep(result: attributes["result"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+			input: attributes["in"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+			linearRGB: filterInterpolation(attributes, fallback: currentFilter?.linearRGB ?? true),
+			lightingColor: cascadedProperty("lighting-color", attributes).flatMap { parseColor($0) } ?? .white,
+			region: filterRegion(attributes, relative: currentFilter?.primitiveUnits == .objectBoundingBox, defaults: false))
+	}
+
+	private func parseFilterRegion(_ attributes: [String: String]) -> Rect? {
+		guard parseRawHref(attributes) == nil,
+			let x = parseBoundingBoxCoordinate(attributes["x"] ?? "-10%"),
+			let y = parseBoundingBoxCoordinate(attributes["y"] ?? "-10%"),
+			let width = parseBoundingBoxCoordinate(attributes["width"] ?? "120%"), width >= 0,
+			let height = parseBoundingBoxCoordinate(attributes["height"] ?? "120%"), height >= 0
+		else { return nil }
+		return Rect(x: x, y: y, width: width, height: height)
+	}
+
+	private func parseBoundingBoxCoordinate(_ value: String) -> Double? {
 		let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
 		if trimmed.hasSuffix("%") {
 			return parseNumber(String(trimmed.dropLast())).map { $0 / 100 }
@@ -1535,7 +1631,7 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 			kernelUnitLengthX: kernelUnitLength.x,
 			kernelUnitLengthY: kernelUnitLength.y,
 			preserveAlpha: attributes["preserveAlpha"] == "true",
-			isPassThrough: kernelMatrix.count != order.x * order.y
+			isPassThrough: order.x > Int.max / order.y || kernelMatrix.count != order.x * order.y
 		)
 	}
 
@@ -1554,8 +1650,8 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 	}
 
 	private func truncatedPositiveInteger(_ value: Double) -> Int? {
-		let integer = Int(value.rounded(.towardZero))
-		return integer > 0 ? integer : nil
+		guard let integer = Int(exactly: value.rounded(.towardZero)), integer > 0 else { return nil }
+		return integer
 	}
 
 	private func defaultConvolveDivisor(_ kernelMatrix: [Double]) -> Double {
@@ -1771,7 +1867,52 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		let id = resolveID(attributes["id"], elementName: "Image")
 		setCurrentParsedElementID(id)
 		let href = (attributes["href"] ?? xlinkAttribute("href", in: attributes)).flatMap { SVGURLParser.parse($0)?.rawValue } ?? ""
-		appendElement(.image(SVGImageData(id: id, x: double(attributes["x"]), y: double(attributes["y"]), width: double(attributes["width"]), height: double(attributes["height"]), href: href, attributes: parsePaintAttributes(attributes), language: currentLanguage, unknownAttributes: parseUnknownAttributes(attributes, known: ["href", "xlink:href", "x", "y", "width", "height"]))))
+		let geometry = parseBasicShapeGeometryProperties(attributes)
+		let image = SVGImageData(id: id,
+			x: dimension(geometry["x"], percentageBasis: .horizontal),
+			y: dimension(geometry["y"], percentageBasis: .vertical),
+			width: nonnegativeDimension(geometry["width"], percentageBasis: .horizontal),
+			height: nonnegativeDimension(geometry["height"], percentageBasis: .vertical),
+			href: href, attributes: parsePaintAttributes(attributes), language: currentLanguage,
+			unknownAttributes: parseUnknownAttributes(attributes,
+				known: ["href", "xlink:href", "x", "y", "width", "height", "preserveAspectRatio"]),
+			preserveAspectRatio: parsePreserveAspectRatio(attributes["preserveAspectRatio"]))
+		appendElement(.image(image))
+	}
+
+	// Only literal, directly contained XHTML blocks are painted. Do not
+	// attach a browser, follow a resource, or interpret event source.
+	private func parseForeignBlock(_ element: SVGParsedElement, attributes: [String: String]) {
+		guard element.namespaceURI == "http://www.w3.org/1999/xhtml",
+			  ["body", "div", "section", "article", "header", "footer", "main", "aside"].contains(element.localName),
+			  let parent = parsedElementStack.dropLast().last, parent.role != .skipped,
+			  let container = currentOpenContainerBuilder, case .foreignObject = container.kind else { return }
+		let body: SVGForeignBlock?
+		if parent.isSVGElement, parent.localName == "foreignObject" { body = nil }
+		else if let index = parent.blockIndex, container.blocks.indices.contains(index),
+				container.blocks[index].isBody, element.localName != "body" {
+			body = container.blocks[index]
+		} else { return }
+
+		var style: [String: String] = [:]
+		for declarations in authorDeclarations(attributes) {
+			if declarations["background"] != nil { style["background-color"] = nil }
+			style.merge(declarations) { _, rhs in rhs }
+		}
+		guard style["display"] != "none" else { return }
+		let color = (style["background-color"] ?? style["background"]).flatMap(parseColor)
+		let alpha = style["visibility"] == "hidden" ? 0 : (style["opacity"].flatMap(parseAlphaValue) ?? 1)
+		let inherited = body?.font ?? SVGTextStyle()
+		var font = inherited.inherited
+		font.apply(style, parent: inherited, viewport: currentViewportContext)
+		font.applySizeAdjustment(style["font-size-adjust"], parent: inherited)
+		let isBody = element.localName == "body"
+		parsedElementStack[parsedElementStack.count - 1].blockIndex = container.blocks.count
+		container.blocks.append(.init(width: style["width"] ?? "auto", height: style["height"] ?? "auto",
+			color: color ?? .clear, opacity: alpha * (body?.opacity ?? 1),
+			foreground: style["color"].flatMap(parseColor) ?? body?.foreground ?? .black, font: font,
+			isBody: isBody, inBody: body != nil, margin: style["margin"] ?? (isBody ? "8px" : "0"),
+			beforeChild: container.children.count))
 	}
 
 	private func parseForeignObjectStart(_ attributes: [String: String]) {
@@ -1829,11 +1970,11 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 			dxValues: dxValues,
 			dyValues: dyValues,
 			rotateValues: rotateValues,
-			fontSize: double(attributes["font-size"]),
-			fontFamily: attributes["font-family"] ?? "",
-			fontWeight: attributes["font-weight"] ?? "normal",
-			textAnchor: parseTextAnchor(attributes["text-anchor"]),
-			dominantBaseline: parseTextDominantBaseline(attributes["dominant-baseline"]) ?? .auto,
+			fontSize: attrs.textStyle.size ?? 16,
+			fontFamily: attrs.textStyle.family ?? "",
+			fontWeight: attrs.textStyle.weight ?? "normal",
+			textAnchor: parseTextAnchor(attrs.textStyle.anchor),
+			dominantBaseline: parseTextDominantBaseline(attrs.textStyle.baseline) ?? .auto,
 			whiteSpace: whiteSpace,
 			attributes: attrs,
 			language: currentLanguage,
@@ -1842,22 +1983,24 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 	}
 
 	private func parseTextPathStart(_ attributes: [String: String]) {
-		appendBufferedTextSpan(attributes: nil, language: parentLanguageForCurrentElement)
-		xmlSpaceStack.append(parseTextWhitespaceMode(attributes, inherited: currentXMLSpaceMode))
-		textPathStack.append(SVGTextPathData(
+		let paint = beginTextScope(attributes)
+		let path = SVGTextPathData(
 			path: attributes["path"],
 			href: parseRawHref(attributes),
 			startOffset: attributes["startOffset"] ?? "0",
 			method: parseTextPathMethod(attributes["method"]),
 			spacing: parseTextPathSpacing(attributes["spacing"]),
 			side: parseTextPathSide(attributes["side"]),
-			textAnchor: parseOptionalTextAnchor(attributes["text-anchor"]),
-			dominantBaseline: parseTextDominantBaseline(attributes["dominant-baseline"]),
-			alignmentBaseline: parseTextAlignmentBaseline(attributes["alignment-baseline"]),
+			textAnchor: parseOptionalTextAnchor(cascadedProperty("text-anchor", attributes)),
+			dominantBaseline: parseTextDominantBaseline(cascadedProperty("dominant-baseline", attributes)),
+			alignmentBaseline: parseTextAlignmentBaseline(cascadedProperty("alignment-baseline", attributes)),
 			whiteSpace: parseTextWhiteSpace(attributes),
-			attributes: parsePaintAttributes(attributes),
+			attributes: paint,
 			unknownAttributes: parseUnknownAttributes(attributes, known: ["path", "href", "xlink:href", "startOffset", "method", "spacing", "side", "text-anchor", "dominant-baseline", "alignment-baseline", "white-space"])
-		))
+		)
+		let scope = SVGTextScope(attributes: paint, path: path, positioning: .empty,
+								 start: textBuilder?.characterCount ?? 0, inlineLinkIndex: textScopes.last?.inlineLinkIndex)
+		textScopes.append(scope)
 	}
 
 	private func parseAnimate(_ attributes: [String: String]) {
@@ -2135,7 +2278,8 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 			max: attributes["max"].flatMap(parseAnimationTimeValue),
 			restart: attributes["restart"].map(parseAnimationRestart) ?? .always,
 			repeatCount: attributes["repeatCount"].map(parseAnimationRepeatCount),
-			repeatDur: attributes["repeatDur"].map(parseAnimationTimeValue)
+			repeatDur: attributes["repeatDur"].map(parseAnimationTimeValue),
+			freezesAtEnd: attributes["fill"] == "freeze"
 		)
 	}
 
@@ -2156,7 +2300,10 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		if trimmed == "media" {
 			return .media
 		}
-		if let seconds = SVGClockValueParser.parse(trimmed) {
+		// Browser SVG timing accepts fractional offsets such as ".5s"
+		// even though a standalone SMIL clock requires the leading zero.
+		let clock = trimmed.hasPrefix(".") ? "0" + trimmed : trimmed
+		if let seconds = SVGClockValueParser.parse(clock), seconds.isFinite {
 			return .clock(rawValue: trimmed, seconds: seconds)
 		}
 		return .unresolved(trimmed)
@@ -2194,9 +2341,9 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 			dxValues: parseTextCoordinateList(attributes["dx"], percentageBasis: .horizontal) ?? [],
 			dyValues: parseTextCoordinateList(attributes["dy"], percentageBasis: .vertical) ?? [],
 			rotateValues: parseTextRotateList(attributes["rotate"]) ?? [],
-			textAnchor: parseOptionalTextAnchor(attributes["text-anchor"]),
-			dominantBaseline: parseTextDominantBaseline(attributes["dominant-baseline"]),
-			alignmentBaseline: parseTextAlignmentBaseline(attributes["alignment-baseline"]),
+			textAnchor: parseOptionalTextAnchor(cascadedProperty("text-anchor", attributes)),
+			dominantBaseline: parseTextDominantBaseline(cascadedProperty("dominant-baseline", attributes)),
+			alignmentBaseline: parseTextAlignmentBaseline(cascadedProperty("alignment-baseline", attributes)),
 			whiteSpace: parseTextWhiteSpace(attributes),
 			unknownAttributes: parseUnknownAttributes(attributes, known: ["x", "y", "dx", "dy", "rotate", "text-anchor", "dominant-baseline", "alignment-baseline", "white-space"])
 		)
@@ -2329,40 +2476,37 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		characterBuffer = ""
 	}
 
-	private func parseTSpanStart(_ attributes: [String: String]) {
-		appendBufferedTextSpan(attributes: nil, language: parentLanguageForCurrentElement)
+	private func beginTextScope(_ attributes: [String: String]) -> SVGPaintAttributes {
+		appendBufferedTextSpan(language: parentLanguageForCurrentElement)
 		xmlSpaceStack.append(parseTextWhitespaceMode(attributes, inherited: currentXMLSpaceMode))
-		currentSpanAttrs = parsePaintAttributes(attributes)
-		currentSpanPositioning = parseTextSpanPositioning(attributes)
+		var paint = parsePaintAttributes(attributes)
+		if let parent = textScopes.last {
+			if parent.attributes.display == .none { paint.display = .none }
+			paint.opacity *= parent.attributes.opacity
+		}
+		return paint
 	}
 
-	private func finalizeTSpan() {
-		let attributes = currentSpanAttrs
-		let positioning = currentSpanPositioning
-		currentSpanAttrs = nil
-		currentSpanPositioning = .empty
-		appendBufferedTextSpan(attributes: attributes, positioning: positioning, language: currentLanguage)
-		if xmlSpaceStack.count > 1 {
-			xmlSpaceStack.removeLast()
-		}
+	private func parseTSpanStart(_ attributes: [String: String]) {
+		let paint = beginTextScope(attributes)
+		let scope = SVGTextScope(attributes: paint, path: textScopes.last?.path,
+								 positioning: parseTextSpanPositioning(attributes), start: textBuilder?.characterCount ?? 0,
+								 inlineLinkIndex: textScopes.last?.inlineLinkIndex)
+		textScopes.append(scope)
 	}
 
-	private func finalizeTextPath() {
-		appendBufferedTextSpan(attributes: textPathStack.last?.attributes, language: currentLanguage)
-		if !textPathStack.isEmpty {
-			textPathStack.removeLast()
-		}
-		if xmlSpaceStack.count > 1 {
-			xmlSpaceStack.removeLast()
-		}
+	private func finalizeTextScope() {
+		appendBufferedTextSpan(language: currentLanguage)
+		_ = textScopes.popLast()
+		if xmlSpaceStack.count > 1 { xmlSpaceStack.removeLast() }
 	}
 
 	private func finalizeText() {
-		appendBufferedTextSpan(attributes: nil, language: currentLanguage)
+		appendBufferedTextSpan(language: currentLanguage)
 
 		if let textBuilder {
-			let fontSize = textBuilder.fontSize > 0 ? textBuilder.fontSize : 16
-			appendElement(.text(SVGTextData(
+			let fontSize = textBuilder.fontSize
+			var text = SVGTextData(
 				id: textBuilder.id,
 				x: textBuilder.x,
 				y: textBuilder.y,
@@ -2381,20 +2525,94 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 				spans: textBuilder.spans,
 				language: textBuilder.language,
 				unknownAttributes: textBuilder.unknownAttributes
-			)))
+			)
+			text.inlineLinks = textBuilder.inlineLinks
+			appendElement(.text(text))
 		}
 		textBuilder = nil
 		inText = false
-		currentSpanPositioning = .empty
-		textPathStack = []
+		textScopes = []
 		xmlSpaceStack = [.default]
 	}
 
-	private func appendBufferedTextSpan(attributes: SVGPaintAttributes?, positioning: SVGTextSpanPositioning = .empty, language: String?) {
-		let text = normalizeTextWhitespace(characterBuffer, mode: currentXMLSpaceMode)
+	/// Descendants consume character slots even when they override a value.
+	/// Absolute and relative coordinates can resume from outer lists. Only
+	/// the innermost rotate list repeats its final entry past the list end.
+	private func spanPositioning(at start: Int, count: Int) -> SVGTextSpanPositioning {
+		guard let scope = textScopes.last else { return .empty }
+		let own = scope.positioning
+		if textScopes.count == 1, start == scope.start { return own }
+		let scopes = textScopes.reversed()
+		func values(_ key: KeyPath<SVGTextSpanPositioning, [Double]>, repeats: Bool = false) -> [Double] {
+			var result = [Double]()
+			for context in scopes {
+				let list = context.positioning[keyPath: key]
+				guard !list.isEmpty else { continue }
+				let offset = start - context.start
+				if repeats {
+					return Array(list.dropFirst(min(offset, list.count - 1)).prefix(count))
+				}
+				let remaining = list.dropFirst(offset + result.count)
+				result.append(contentsOf: remaining.prefix(count - result.count))
+				if result.count == count { break }
+			}
+			return result
+		}
+		return SVGTextSpanPositioning(
+			xValues: values(\.xValues), yValues: values(\.yValues),
+			dxValues: values(\.dxValues), dyValues: values(\.dyValues), rotateValues: values(\.rotateValues, repeats: true),
+			textAnchor: scopes.lazy.compactMap(\.positioning.textAnchor).first,
+			dominantBaseline: scopes.lazy.compactMap(\.positioning.dominantBaseline).first,
+			alignmentBaseline: scopes.lazy.compactMap(\.positioning.alignmentBaseline).first,
+			whiteSpace: own.whiteSpace, unknownAttributes: own.unknownAttributes
+		)
+	}
+
+	private func appendBufferedTextSpan(language: String?) {
+		let buffer = characterBuffer
 		characterBuffer = ""
-		guard !text.isEmpty, let textBuilder else { return }
-		textBuilder.spans.append(SVGTextSpan(
+		guard let textBuilder, !buffer.isEmpty else { return }
+		let text = normalizeTextWhitespace(buffer, mode: currentXMLSpaceMode)
+		// In SVG text layout XML line breaks and tabs become spaces even
+		// when CSS preserves repeated spaces. XML attributes remain available
+		// through SVGTextSpan.text with the parser's original normalization.
+		let attributes = textScopes.last?.attributes
+		let style = (attributes ?? textBuilder.attributes).textStyle
+		let mapped = normalizePreservedTextWhitespace(buffer)
+		var layout = style.preserveSpaces ? mapped : normalizeDefaultTextWhitespace(mapped)
+		// A wrapping whitespace-only node has no inline content box.
+		if style.spacing == .wrapping && mapped.allSatisfy({ $0 == " " }) { layout = "" }
+		let leading = !style.preserveSpaces && mapped.first == " "
+		let trailing = !style.preserveSpaces && mapped.last == " "
+		let pending = textBuilder.pendingSpace
+		let displayed = (attributes ?? textBuilder.attributes).display != .none
+		let positioning = spanPositioning(at: textBuilder.characterCount, count: layout.count + 2)
+		if displayed {
+			if layout.isEmpty {
+				if trailing && pending == nil { textBuilder.pendingSpace = .standalone }
+			} else {
+				textBuilder.pendingSpace = trailing ? .trailing : nil
+			}
+		}
+		guard !text.isEmpty || !layout.isEmpty else { return }
+		var separate = false
+		if displayed, !layout.isEmpty, let last = textBuilder.lastLaidOutSpan {
+			if pending == .trailing {
+				textBuilder.spans[last].layoutText.append(" ")
+			} else if pending != nil || leading {
+				layout.insert(" ", at: layout.startIndex)
+				separate = pending == .standalone
+			}
+			let previous = textBuilder.spans[last]
+			if layout.first == " ", previous.layoutText.last != " ", previous.textPath == textScopes.last?.path,
+			   positioning.xValues.isEmpty, positioning.yValues.isEmpty,
+			   positioning.dxValues.isEmpty, positioning.dyValues.isEmpty,
+			   positioning.rotateValues.isEmpty,
+			   (previous.attributes ?? textBuilder.attributes).textStyle.sharesShaping(with: style) {
+				textBuilder.spans[last].followedBySpace = true
+			}
+		}
+		var span = SVGTextSpan(
 			text: text,
 			x: positioning.xValues.first,
 			y: positioning.yValues.first,
@@ -2405,17 +2623,27 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 			dxValues: positioning.dxValues,
 			dyValues: positioning.dyValues,
 			rotateValues: positioning.rotateValues,
-			fontSize: nil,
-			fontWeight: nil,
+			fontSize: attributes?.textStyle.size,
+			fontWeight: attributes?.textStyle.weight,
 			textAnchor: positioning.textAnchor,
 			dominantBaseline: positioning.dominantBaseline,
 			alignmentBaseline: positioning.alignmentBaseline,
 			whiteSpace: positioning.whiteSpace,
 			attributes: attributes,
-			textPath: textPathStack.last,
+			textPath: textScopes.last?.path,
 			language: language,
 			unknownAttributes: positioning.unknownAttributes
-		))
+		)
+		span.inlineLinkIndex = textScopes.last?.inlineLinkIndex
+		span.layoutText = layout
+		span.leadingSpaceIsFragment = separate || (textBuilder.lastLaidOutSpan == nil && style.spacing == .wrapping)
+		if displayed, !layout.isEmpty {
+			textBuilder.lastLaidOutSpan = textBuilder.spans.count
+			// A pending trailing space belongs to this fragment if more
+			// content follows. It consumes a slot before any child starts.
+			textBuilder.characterCount += layout.count + (trailing ? 1 : 0)
+		}
+		textBuilder.spans.append(span)
 	}
 
 	private var currentXMLSpaceMode: SVGXMLSpaceMode {
@@ -2665,15 +2893,14 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		}
 	}
 
-	private func parseStyleSheet(_ css: String) {
-		let cleaned = css.replacingOccurrences(of: "\n", with: " ")
-		guard let regex = try? NSRegularExpression(pattern: #"\.([a-zA-Z0-9_-]+)\s*\{([^}]+)\}"#) else { return }
-		let nsCSS = cleaned as NSString
-		for match in regex.matches(in: cleaned, range: NSRange(location: 0, length: nsCSS.length)) {
-			let className = nsCSS.substring(with: match.range(at: 1))
-			let body = nsCSS.substring(with: match.range(at: 2))
-			styleSheet[className] = parseInlineCSS(body)
-		}
+	private func cascadedProperty(_ key: String, _ attributes: [String: String]) -> String? {
+		authorDeclarations(attributes).reduce(attributes[key]) { $1[key] ?? $0 }
+	}
+
+	private func authorDeclarations(_ attributes: [String: String]) -> [[String: String]] {
+		guard hasCollectedStyles || attributes["style"] != nil else { return [] }
+		let path = hasCollectedStyles ? parsedElementStack.compactMap(\.subject) : []
+		return styleSheet.cascade(path, inline: attributes["style"])
 	}
 
 	private func styleMediaMatches(_ media: String?) -> Bool {
@@ -2689,13 +2916,8 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 	}
 
 	private func parseInlineCSS(_ style: String) -> [String: String] {
-		var result: [String: String] = [:]
-		for pair in style.split(separator: ";") {
-			let kv = pair.split(separator: ":", maxSplits: 1)
-			guard kv.count == 2 else { continue }
-			result[kv[0].trimmingCharacters(in: .whitespaces)] = kv[1].trimmingCharacters(in: .whitespaces)
-		}
-		return result
+		let entries = SVGStyleSheet.Declarations(style)
+		return entries.normal.merging(entries.important) { _, rhs in rhs }
 	}
 
 	private func appendElement(_ element: SVGElement) {
@@ -2819,21 +3041,43 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 	}
 
 	private func parsePaintAttributes(_ attributes: [String: String]) -> SVGPaintAttributes {
-		let parent = patternElementStack.last?.attributes ?? patternStack.last?.attributes ?? markerElementStack.last?.attributes ?? markerStack.last?.attributes ?? clipPathAttributeStack.last ?? symbolElementStack.last?.attributes ?? (inDefs ? defsElementStack.last?.attributes : elementStack.last?.attributes) ?? rootPaintAttributes
+		let textParent = textScopes.last?.attributes ?? textBuilder?.attributes
+		let pattern = patternElementStack.last?.attributes ?? patternStack.last?.attributes
+		let marker = markerElementStack.last?.attributes ?? markerStack.last?.attributes
+		let group = inDefs ? defsElementStack.last?.attributes : elementStack.last?.attributes
+		let container = clipPathAttributeStack.last ?? symbolElementStack.last?.attributes ?? group
+		let parent = textParent ?? pattern ?? marker ?? container ?? rootPaintAttributes
 		var result = inheritedPaintAttributes(from: parent)
 
 		applyPresentationAttributes(attributes, to: &result, inherited: parent)
-		if let className = attributes["class"] {
-			for cls in className.split(separator: " ") {
-				if let cssProps = styleSheet[String(cls)] {
-					applyCSS(cssProps, to: &result, inherited: parent)
-				}
-			}
+		var origin = attributes["transform-origin"]
+		for properties in authorDeclarations(attributes) {
+			applyCSS(properties, to: &result, inherited: parent)
+			origin = properties["transform-origin"] ?? origin
 		}
-		if let style = attributes["style"] {
-			applyCSS(parseInlineCSS(style), to: &result, inherited: parent)
+		if let origin, result.transform != .identity, let point = transformOrigin(origin) {
+			result.transform = Transform.identity.translatedBy(x: point.x, y: point.y)
+				.concatenating(result.transform).translatedBy(x: -point.x, y: -point.y)
 		}
+		result.textStyle.resolveDecorations(fill: result.fill, color: result.color, opacity: result.fillOpacity)
+		result.pathLength = attributes["pathLength"].flatMap(parseNumber).flatMap { $0 > 0 ? $0 : nil }
 		return result
+	}
+
+	private func transformOrigin(_ value: String) -> Point? {
+		var parts = value.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+		guard (1...3).contains(parts.count) else { return nil }
+		if parts.count == 1 { parts.append("center") }
+		if ["top", "bottom"].contains(parts[0]) || ["left", "right"].contains(parts[1]) { parts.swapAt(0, 1) }
+		func coordinate(_ token: String, horizontal: Bool) -> Double? {
+			let length = horizontal ? userSpaceContext.viewportWidth : userSpaceContext.viewportHeight
+			if token == "center" { return length / 2 }
+			if token == (horizontal ? "left" : "top") { return 0 }
+			if token == (horizontal ? "right" : "bottom") { return length }
+			return parseDimension(token, context: userSpaceContext, percentageBasis: horizontal ? .horizontal : .vertical)
+		}
+		guard let x = coordinate(parts[0], horizontal: true), let y = coordinate(parts[1], horizontal: false) else { return nil }
+		return Point(x, y)
 	}
 
 	private func inheritedPaintAttributes(from parent: SVGPaintAttributes) -> SVGPaintAttributes {
@@ -2856,12 +3100,14 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		result.colorRendering = parent.colorRendering
 		result.shapeRendering = parent.shapeRendering
 		result.textRendering = parent.textRendering
+		result.textStyle = parent.textStyle.inherited
 		result.imageRendering = parent.imageRendering
 		result.visibility = parent.visibility
 		result.markerStart = parent.markerStart
 		result.markerMid = parent.markerMid
 		result.markerEnd = parent.markerEnd
 		result.pointerEvents = parent.pointerEvents
+		result.cursor = parent.cursor
 		return result
 	}
 
@@ -2880,16 +3126,8 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		var result: [String: String] = [:]
 		applyGeometryProperties(attributes, to: &result)
 
-		if let className = attributes["class"] {
-			for cls in className.split(separator: " ") {
-				if let cssProps = styleSheet[String(cls)] {
-					applyGeometryProperties(cssProps, to: &result)
-				}
-			}
-		}
-
-		if let style = attributes["style"] {
-			applyGeometryProperties(parseInlineCSS(style), to: &result)
+		for properties in authorDeclarations(attributes) {
+			applyGeometryProperties(properties, to: &result)
 		}
 		return result
 	}
@@ -2901,6 +3139,15 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 	}
 
 	private func applyPresentationAttributes(_ attributes: [String: String], to result: inout SVGPaintAttributes, inherited: SVGPaintAttributes) {
+		result.textStyle.apply(attributes, parent: inherited.textStyle, viewport: currentViewportContext)
+		switch attributes["xml:space"] {
+		case "preserve": result.textStyle.spacing = .preserved
+		case "default": result.textStyle.spacing = .collapsed
+		default: break
+		}
+		if let value = attributes["alignment-baseline"] {
+			result.textStyle.alignment = isInheritKeyword(value) ? inherited.textStyle.alignment : parseTextAlignmentBaseline(value)
+		}
 		if let color = attributes["color"] {
 			if isInheritKeyword(color) || isCurrentColorKeyword(color) {
 				result.color = inherited.color
@@ -2925,8 +3172,8 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		if let value = attributes["stroke-width"] {
 			if isInheritKeyword(value) {
 				result.strokeWidth = inherited.strokeWidth
-			} else if let number = parseNumber(value) {
-				result.strokeWidth = number
+			} else if let width = parseDimension(value, context: userSpaceContext), width >= 0 {
+				result.strokeWidth = width
 			}
 		}
 		if let cap = attributes["stroke-linecap"] {
@@ -3016,8 +3263,8 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		if let value = attributes["opacity"] {
 			if isInheritKeyword(value) {
 				result.opacity = inherited.opacity
-			} else if let number = parseNumber(value) {
-				result.opacity = min(max(number, 0), 1)
+			} else if let alpha = parseAlphaValue(value) {
+				result.opacity = alpha
 			}
 		}
 		if let value = attributes["fill-opacity"] {
@@ -3042,10 +3289,17 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 			}
 		}
 		if let value = attributes["visibility"] {
-			result.visibility = isInheritKeyword(value) ? inherited.visibility : value == "hidden" ? .hidden : value == "collapse" ? .collapse : .visible
+			switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+			case "inherit": result.visibility = inherited.visibility
+			case "hidden": result.visibility = .hidden
+			case "collapse": result.visibility = .collapse
+			case "visible": result.visibility = .visible
+			default: break
+			}
 		}
 		if let value = attributes["display"] {
-			result.display = isInheritKeyword(value) ? inherited.display : value == "none" ? .none : .inline
+			let keyword = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+			result.display = keyword == "inherit" ? inherited.display : keyword == "none" ? .none : .inline
 		}
 		if let value = attributes["clip-path"] {
 			if isInheritKeyword(value) {
@@ -3065,6 +3319,19 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 				result.vectorEffect = vectorEffect
 			}
 		}
+		if let value = attributes["marker"] {
+			if isInheritKeyword(value) {
+				result.markerStart = inherited.markerStart
+				result.markerMid = inherited.markerMid
+				result.markerEnd = inherited.markerEnd
+			} else if let marker = parseMarkerReference(value) {
+				result.markerStart = marker
+				result.markerMid = marker
+				result.markerEnd = marker
+			}
+		}
+		if let value = attributes["overflow"] { result.overflowVisible = value.lowercased() == "visible" }
+		if let value = attributes["cursor"] { result.cursor = isInheritKeyword(value) ? inherited.cursor : value.lowercased() }
 		if let value = attributes["marker-start"] {
 			if isInheritKeyword(value) {
 				result.markerStart = inherited.markerStart
@@ -3100,6 +3367,16 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 
 	private func applyCSS(_ props: [String: String], to result: inout SVGPaintAttributes, inherited: SVGPaintAttributes) {
 		applyPresentationAttributes(props, to: &result, inherited: inherited)
+		result.textStyle.applySizeAdjustment(props["font-size-adjust"], parent: inherited.textStyle)
+		// Blink maps xml:space and the CSS property, but ignores the
+		// similarly named white-space XML attribute during layout.
+		switch props["white-space"]?.lowercased() {
+		case "pre": result.textStyle.spacing = .preserved
+		case "pre-wrap", "break-spaces": result.textStyle.spacing = .wrapping
+		case "normal", "nowrap", "pre-line", "initial": result.textStyle.spacing = .collapsed
+		case "inherit", "unset": result.textStyle.spacing = inherited.textStyle.spacing
+		default: break
+		}
 	}
 
 	private func isInheritKeyword(_ value: String) -> Bool {
@@ -3217,7 +3494,7 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 			return .auto
 		case "optimizequality":
 			return .optimizeQuality
-		case "optimizespeed":
+		case "optimizespeed", "pixelated", "crisp-edges":
 			return .optimizeSpeed
 		default:
 			return nil
@@ -3225,19 +3502,25 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 	}
 
 	private func parseAlphaValue(_ value: String) -> Double? {
+		Self.cssAlpha(value)
+	}
+
+	private static func cssAlpha(_ value: String) -> Double? {
 		let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
 		let parsed: Double?
-		if trimmed.hasSuffix("%") {
-			parsed = parseNumber(String(trimmed.dropLast())).map { $0 / 100 }
+		if trimmed.prefix(5).lowercased() == "calc(" {
+			parsed = SVGAlphaExpression.evaluate(trimmed)
+		} else if trimmed.hasSuffix("%") {
+			parsed = SVGNumberParser.parse(String(trimmed.dropLast())).map { $0 / 100 }
 		} else {
-			parsed = parseNumber(trimmed)
+			parsed = SVGNumberParser.parse(trimmed)
 		}
 		guard let parsed else { return nil }
 		return min(max(parsed, 0), 1)
 	}
 
 	private func parseFillRule(_ value: String) -> FillRule? {
-		switch value.trimmingCharacters(in: .whitespacesAndNewlines) {
+		switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
 		case "nonzero":
 			return .winding
 		case "evenodd":
@@ -3414,9 +3697,14 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		rootWidth = parseSVGSize(attributes["width"], percentageBasis: .horizontal, context: viewportContext)
 		rootHeight = parseSVGSize(attributes["height"], percentageBasis: .vertical, context: viewportContext)
 		rootLanguage = currentLanguage
+		pushViewportContext(width: rootWidth ?? viewportContext.viewportWidth, height: rootHeight ?? viewportContext.viewportHeight,
+							base: viewportContext, viewBox: viewBox.isZero ? nil : viewBox)
 		rootPaintAttributes = parsePaintAttributes(attributes)
+		if let position = cascadedProperty("position", attributes), ["absolute", "fixed"].contains(position.lowercased()),
+			let clip = cascadedProperty("clip", attributes) {
+			rootPaintAttributes.viewportClip = SVGViewportClip(clip)
+		}
 		rootUnknownAttributes = parseUnknownAttributes(attributes, known: ["x", "y", "viewBox", "preserveAspectRatio", "width", "height"])
-		pushViewportContext(width: rootWidth ?? viewportContext.viewportWidth, height: rootHeight ?? viewportContext.viewportHeight, base: viewportContext)
 	}
 
 	private func parsePreserveAspectRatio(_ value: String?) -> SVGPreserveAspectRatio {
@@ -3478,7 +3766,11 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 	}
 
 	private var currentViewportContext: SVGLengthContext {
-		viewportContextStack.last ?? .default
+		viewportContextStack.last?.viewport ?? .default
+	}
+
+	private var userSpaceContext: SVGLengthContext {
+		viewportContextStack.last?.user ?? .default
 	}
 
 	private func parseSVGPosition(_ value: String?, percentageBasis: SVGLengthPercentageBasis, context: SVGLengthContext) -> Double {
@@ -3517,8 +3809,16 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		SVGLengthParser.parse(value, context: context, percentageBasis: percentageBasis)
 	}
 
-	private func pushViewportContext(width: Double, height: Double, base: SVGLengthContext) {
-		viewportContextStack.append(SVGLengthContext(fontSize: base.fontSize, rootFontSize: base.rootFontSize, viewportWidth: width, viewportHeight: height, xHeight: base.xHeight, zeroAdvance: base.zeroAdvance, isUprightText: base.isUprightText))
+	private func pushViewportContext(width: Double, height: Double, base: SVGLengthContext, viewBox: Rect?) {
+		var viewport = base
+		viewport.viewportWidth = width
+		viewport.viewportHeight = height
+		var units = viewport
+		if let viewBox {
+			units.viewportWidth = viewBox.width
+			units.viewportHeight = viewBox.height
+		}
+		viewportContextStack.append((viewport, units))
 	}
 
 	private func popViewportContext() {
@@ -3536,8 +3836,8 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 
 	private func parsePaint(_ value: String) -> SVGPaint? {
 		let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-		if trimmed == "none" { return SVGPaint.none }
-		if trimmed == "currentColor" { return .currentColor }
+		if trimmed.lowercased() == "none" { return SVGPaint.none }
+		if isCurrentColorKeyword(trimmed) { return .currentColor }
 		if trimmed == "context-fill" { return .contextFill }
 		if trimmed == "context-stroke" { return .contextStroke }
 		if let paint = parsePaintServerReference(trimmed) { return paint }
@@ -3554,13 +3854,18 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 	}
 
 	private func parsePaintFallback(_ value: String) -> SVGPaint? {
-		if value == "none" { return SVGPaint.none }
-		if value == "currentColor" { return .currentColor }
+		if value.lowercased() == "none" { return SVGPaint.none }
+		if isCurrentColorKeyword(value) { return .currentColor }
 		if let color = parseColor(value) { return .color(color) }
 		return nil
 	}
 
 	private func parseColor(_ value: String) -> Color? {
+		Self.cssColor(value)
+	}
+
+	/// Share named, hexadecimal and functional colors with the runtime.
+	static func cssColor(_ value: String) -> Color? {
 		let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
 		let lower = trimmed.lowercased()
 		if trimmed.hasPrefix("#") { return hexColor(trimmed) }
@@ -3572,15 +3877,18 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		return namedColor(lower)
 	}
 
-	private func hexColor(_ hex: String) -> Color? {
-		var str = hex.trimmingCharacters(in: .whitespaces)
-		if str.hasPrefix("#") { str.removeFirst() }
-		if str.count == 3 { str = str.map { "\($0)\($0)" }.joined() }
-		guard str.count == 6, let value = UInt64(str, radix: 16) else { return nil }
-		return Color(Double((value >> 16) & 0xFF) / 255, Double((value >> 8) & 0xFF) / 255, Double(value & 0xFF) / 255)
+	private static func hexColor(_ hex: String) -> Color? {
+		let digits = hex.dropFirst()
+		guard [3, 4, 6, 8].contains(digits.count),
+			digits.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+		let expanded = digits.count <= 4 ? digits.map { String(repeating: $0, count: 2) }.joined() : String(digits)
+		guard let value = UInt32(expanded, radix: 16) else { return nil }
+		let rgba = expanded.count == 6 ? (value << 8) | 255 : value
+		return Color(Double(rgba >> 24) / 255, Double((rgba >> 16) & 255) / 255,
+					 Double((rgba >> 8) & 255) / 255, Double(rgba & 255) / 255)
 	}
 
-	private func rgbColor(_ value: String, allowsAlpha: Bool) -> Color? {
+	private static func rgbColor(_ value: String, allowsAlpha: Bool) -> Color? {
 		guard let parts = functionalColorParts(value) else { return nil }
 		guard parts.count == (allowsAlpha ? 4 : 3) else { return nil }
 		let components = parts.prefix(3)
@@ -3595,10 +3903,10 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		return Color(red, green, blue, alpha)
 	}
 
-	private func hslColor(_ value: String, allowsAlpha: Bool) -> Color? {
+	private static func hslColor(_ value: String, allowsAlpha: Bool) -> Color? {
 		guard let parts = functionalColorParts(value) else { return nil }
 		guard parts.count == (allowsAlpha ? 4 : 3) else { return nil }
-		guard let hue = parseNumber(String(parts[0])),
+		guard let hue = SVGNumberParser.parse(String(parts[0])),
 			let saturation = percentComponent(String(parts[1])),
 			let lightness = percentComponent(String(parts[2]))
 		else { return nil }
@@ -3607,7 +3915,7 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		return hslToRGB(hue: hue, saturation: saturation, lightness: lightness, alpha: alpha)
 	}
 
-	private func functionalColorParts(_ value: String) -> [String]? {
+	private static func functionalColorParts(_ value: String) -> [String]? {
 		guard let open = value.firstIndex(of: "("), value.hasSuffix(")") else { return nil }
 		let inner = value[value.index(after: open)..<value.index(before: value.endIndex)]
 		let parts = inner.split(separator: ",", omittingEmptySubsequences: false).map {
@@ -3616,27 +3924,26 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		return parts.contains("") ? nil : parts
 	}
 
-	private func rgbComponent(_ value: String) -> Double? {
+	private static func rgbComponent(_ value: String) -> Double? {
 		if value.hasSuffix("%") {
 			return percentComponent(value)
 		}
-		guard let number = parseNumber(value) else { return nil }
+		guard let number = SVGNumberParser.parse(value) else { return nil }
 		return min(max(number, 0), 255) / 255
 	}
 
-	private func percentComponent(_ value: String) -> Double? {
+	private static func percentComponent(_ value: String) -> Double? {
 		guard value.hasSuffix("%") else { return nil }
 		let numberText = String(value.dropLast())
-		guard let number = parseNumber(numberText) else { return nil }
+		guard let number = SVGNumberParser.parse(numberText) else { return nil }
 		return min(max(number / 100, 0), 1)
 	}
 
-	private func alphaComponent(_ value: String) -> Double? {
-		guard let number = parseNumber(value) else { return nil }
-		return min(max(number, 0), 1)
+	private static func alphaComponent(_ value: String) -> Double? {
+		cssAlpha(value)
 	}
 
-	private func hslToRGB(hue: Double, saturation: Double, lightness: Double, alpha: Double) -> Color {
+	private static func hslToRGB(hue: Double, saturation: Double, lightness: Double, alpha: Double) -> Color {
 		let normalizedHue = ((hue.truncatingRemainder(dividingBy: 360)) + 360).truncatingRemainder(dividingBy: 360)
 		let chroma = (1 - abs((2 * lightness) - 1)) * saturation
 		let huePrime = normalizedHue / 60
@@ -3662,7 +3969,7 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		return Color(red + match, green + match, blue + match, alpha)
 	}
 
-	private func namedColor(_ value: String) -> Color? {
+	private static func namedColor(_ value: String) -> Color? {
 		Self.namedColors[value]
 	}
 
@@ -3693,30 +4000,42 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 	}
 
 	private func parseTransform(_ value: String) -> Transform {
+		// Each numeric value in an SVG transform list has single precision.
+		// The matrix product itself uses doubles. Rounding only the final
+		// matrix can change the tangent order on a rotated oval.
+		func number(_ text: String) -> Double? {
+			guard let value = parseNumber(text), Float(value).isFinite else { return nil }
+			return Double(Float(value))
+		}
+		func angle(_ text: String) -> Double? {
+			if let degrees = number(text) { return degrees * .pi / 180 }
+			guard let radians = SVGAngleParser.parse(text), radians.isFinite else { return nil }
+			return radians
+		}
 		var transform = Transform.identity
 		guard let regex = try? NSRegularExpression(pattern: #"(\w+)\(([^)]+)\)"#) else { return transform }
 		let nsValue = value as NSString
 		for match in regex.matches(in: value, range: NSRange(location: 0, length: nsValue.length)) {
 			let function = nsValue.substring(with: match.range(at: 1))
 			guard let argTexts = SVGListParser.parse(nsValue.substring(with: match.range(at: 2))) else { continue }
-			let args = argTexts.compactMap { parseNumber($0) }
+			let args = argTexts.compactMap(number)
 			switch function {
 			case "translate" where args.count >= 1:
 				transform = transform.translatedBy(x: args[0], y: args.count >= 2 ? args[1] : 0)
 			case "scale" where args.count >= 1:
 				transform = transform.scaledBy(x: args[0], y: args.count >= 2 ? args[1] : args[0])
 			case "rotate" where !argTexts.isEmpty:
-				guard let angle = SVGAngleParser.parse(argTexts[0]) else { break }
-				if args.count >= 3 {
-					transform = transform.rotated(by: angle, center: Point(args[1], args[2]))
+				guard let angle = angle(argTexts[0]) else { break }
+				if argTexts.count >= 3, let x = number(argTexts[1]), let y = number(argTexts[2]) {
+					transform = transform.rotated(by: angle, center: Point(x, y))
 				} else {
 					transform = transform.rotated(by: angle)
 				}
 			case "skewX" where !argTexts.isEmpty:
-				guard let angle = SVGAngleParser.parse(argTexts[0]) else { break }
+				guard let angle = angle(argTexts[0]) else { break }
 				transform = transform.skewedX(by: angle)
 			case "skewY" where !argTexts.isEmpty:
-				guard let angle = SVGAngleParser.parse(argTexts[0]) else { break }
+				guard let angle = angle(argTexts[0]) else { break }
 				transform = transform.skewedY(by: angle)
 			case "matrix" where args.count == 6:
 				transform = transform.concatenating(Transform(a: args[0], b: args[1], c: args[2], d: args[3], tx: args[4], ty: args[5]))
@@ -3744,7 +4063,7 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 	}
 
 	private func dimension(_ value: String?, percentageBasis: SVGLengthPercentageBasis) -> Double {
-		guard let value, let length = parseDimension(value, context: currentViewportContext, percentageBasis: percentageBasis) else { return 0 }
+		guard let value, let length = parseDimension(value, context: userSpaceContext, percentageBasis: percentageBasis) else { return 0 }
 		return length
 	}
 
@@ -3758,7 +4077,7 @@ public final class SVGParser: NSObject, XMLParserDelegate {
 		if value.trimmingCharacters(in: .whitespacesAndNewlines) == "auto" {
 			return nil
 		}
-		guard let length = parseDimension(value, context: currentViewportContext, percentageBasis: percentageBasis), length >= 0 else { return nil }
+		guard let length = parseDimension(value, context: userSpaceContext, percentageBasis: percentageBasis), length >= 0 else { return nil }
 		return length
 	}
 
@@ -3852,7 +4171,9 @@ private struct SVGScriptBuilder {
 private struct SVGParsedElement {
 	var localName: String
 	var namespaceURI: String?
+	var subject: SVGStyleSheet.Subject?
 	var role: SVGParsedElementRole = .normal
+	var blockIndex: Int?
 	var id: String?
 
 	var isSVGElement: Bool {
@@ -3875,6 +4196,7 @@ private enum SVGParsedElementRole {
 	case svgContainer
 	case switchContainer
 	case linkContainer
+	case textLink
 	case title
 	case titleContent
 	case description
@@ -3950,6 +4272,7 @@ private final class SVGElementBuilder {
 	let unknownAttributes: [String: String]
 	var children: [SVGElement] = []
 	var switchHasSelectedChild = false
+	var blocks: [SVGForeignBlock] = []
 
 	var isSymbol: Bool {
 		if case .symbol = kind {
@@ -3980,6 +4303,13 @@ private final class SVGElementBuilder {
 		self.unknownAttributes = unknownAttributes
 	}
 
+	private func foreignObject(x: Double, y: Double, width: Double, height: Double) -> SVGForeignObjectData {
+		var result = SVGForeignObjectData(id: id, x: x, y: y, width: width, height: height, attributes: attributes,
+			children: children, language: language, unknownAttributes: unknownAttributes)
+		result.blocks = blocks
+		return result
+	}
+
 	func buildElement() -> SVGElement {
 		switch kind {
 		case .group:
@@ -3991,7 +4321,7 @@ private final class SVGElementBuilder {
 		case .svg(let x, let y, let width, let height, let viewBox, let preserveAspectRatio):
 			.svg(SVGViewportData(id: id, x: x, y: y, width: width, height: height, viewBox: viewBox, preserveAspectRatio: preserveAspectRatio, attributes: attributes, children: children, language: language, unknownAttributes: unknownAttributes))
 		case .foreignObject(let x, let y, let width, let height):
-			.foreignObject(SVGForeignObjectData(id: id, x: x, y: y, width: width, height: height, attributes: attributes, children: children, language: language, unknownAttributes: unknownAttributes))
+			.foreignObject(foreignObject(x: x, y: y, width: width, height: height))
 		case .symbol:
 			.unknown(SVGUnknownElementData(id: id, name: "symbol", namespaceURI: SVGParser.svgNamespaceURI, attributes: attributes, children: children, language: language, unknownAttributes: unknownAttributes))
 		case .unknown(let name, let namespaceURI):
@@ -4029,6 +4359,11 @@ private final class SVGTextBuilder {
 	let language: String?
 	let unknownAttributes: [String: String]
 	var spans: [SVGTextSpan] = []
+	var inlineLinks: [SVGElement] = []
+	enum PendingSpace { case standalone, trailing }
+	var pendingSpace: PendingSpace?
+	var lastLaidOutSpan: Int?
+	var characterCount = 0
 
 	init(id: String, x: Double, y: Double, xValues: [Double], yValues: [Double], dxValues: [Double], dyValues: [Double], rotateValues: [Double], fontSize: Double, fontFamily: String, fontWeight: String, textAnchor: SVGTextAnchor, dominantBaseline: SVGTextDominantBaseline, whiteSpace: SVGTextWhiteSpace, attributes: SVGPaintAttributes, language: String?, unknownAttributes: [String: String]) {
 		self.id = id
@@ -4051,7 +4386,15 @@ private final class SVGTextBuilder {
 	}
 }
 
-/// Mutable tspan positioning collected before the text run is finalized.
+/// A text content element may span several text fragments and child scopes.
+private struct SVGTextScope {
+	let attributes: SVGPaintAttributes
+	let path: SVGTextPathData?
+	let positioning: SVGTextSpanPositioning
+	let start: Int
+	let inlineLinkIndex: Int?
+}
+
 private struct SVGTextSpanPositioning {
 	static let empty = SVGTextSpanPositioning(xValues: [], yValues: [], dxValues: [], dyValues: [], rotateValues: [], textAnchor: nil, dominantBaseline: nil, alignmentBaseline: nil, whiteSpace: nil, unknownAttributes: [:])
 

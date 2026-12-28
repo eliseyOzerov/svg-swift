@@ -21,6 +21,8 @@ public struct SVGDocument: Equatable, Sendable {
 	public var elementMetadata: [String: [SVGMetadataData]]
 	public var animations: [SVGAnimationElement]
 	public var scripts: [SVGScriptData]
+	/// Presentation state applied to the root canvas before its descendants.
+	public var rootAttributes: SVGPaintAttributes = .defaults
 
 	public init(
 		id: String? = nil,
@@ -193,6 +195,8 @@ public struct SVGAnimationTimingData: Equatable, Sendable {
 	public let restart: SVGAnimationRestart
 	public let repeatCount: SVGAnimationRepeatCount?
 	public let repeatDur: SVGAnimationTimeValue?
+	/// Retain the last sampled value after the active interval for fill="freeze".
+	public let freezesAtEnd: Bool
 
 	public init(
 		begin: [SVGAnimationTimeValue] = [.clock(rawValue: "0s", seconds: 0)],
@@ -202,7 +206,8 @@ public struct SVGAnimationTimingData: Equatable, Sendable {
 		max: SVGAnimationTimeValue? = nil,
 		restart: SVGAnimationRestart = .always,
 		repeatCount: SVGAnimationRepeatCount? = nil,
-		repeatDur: SVGAnimationTimeValue? = nil
+		repeatDur: SVGAnimationTimeValue? = nil,
+		freezesAtEnd: Bool = false
 	) {
 		self.begin = begin
 		self.dur = dur
@@ -212,6 +217,7 @@ public struct SVGAnimationTimingData: Equatable, Sendable {
 		self.restart = restart
 		self.repeatCount = repeatCount
 		self.repeatDur = repeatDur
+		self.freezesAtEnd = freezesAtEnd
 	}
 }
 
@@ -612,7 +618,7 @@ public indirect enum SVGElement: Equatable, Sendable {
 		case .use(let data): [data.id]
 		case .image(let data): [data.id]
 		case .foreignObject(let data): [data.id] + data.children.flatMap { $0.collectIDs() }
-		case .text(let data): [data.id]
+		case .text(let data): [data.id] + data.inlineLinks.flatMap { $0.collectIDs() }
 		}
 	}
 }
@@ -853,6 +859,23 @@ public struct SVGViewportData: Equatable, Sendable {
 	public let language: String?
 	public let unknownAttributes: [String: String]
 
+	var viewportBounds: Rect { Rect(x: x, y: y, width: width, height: height) }
+
+	/// A positioned document embedded as a viewport retains its local
+	/// CSS clip. Offsets are relative to the viewport, before viewBox.
+	var visibleViewport: CGRect? {
+		let frame = viewportBounds.cgRect
+		guard let clip = attributes.viewportClip else { return attributes.overflowVisible ? nil : frame }
+		let local = clip.rect(in: frame.size).offsetBy(dx: x, dy: y)
+		return attributes.overflowVisible ? local : frame.intersection(local)
+	}
+
+	/// Paint, clipping and pointer hit testing share one viewBox mapping.
+	var contentPlacement: Transform {
+		viewBox.flatMap { preserveAspectRatio.viewBoxTransform(from: $0, to: viewportBounds) }
+			?? .identity.translatedBy(x: x, y: y)
+	}
+
 	public init(id: String, x: Double, y: Double, width: Double, height: Double, viewBox: Rect?, preserveAspectRatio: SVGPreserveAspectRatio = .default, attributes: SVGPaintAttributes, children: [SVGElement], language: String? = nil, unknownAttributes: [String: String] = [:]) {
 		self.id = id
 		self.x = x
@@ -883,6 +906,17 @@ public struct SVGSymbolData: Equatable, Sendable {
 	public let children: [SVGElement]
 	public let language: String?
 	public let unknownAttributes: [String: String]
+
+	/// All consumers of a symbol share the instance viewport, including
+	/// the size overrides on the referencing use.
+	func viewport(for use: SVGUseData) -> Rect {
+		Rect(x: x, y: y, width: use.width ?? width, height: use.height ?? height)
+	}
+
+	func placement(for use: SVGUseData) -> Transform {
+		viewBox.flatMap { preserveAspectRatio.viewBoxTransform(from: $0, to: viewport(for: use)) }
+			?? .identity.translatedBy(x: x, y: y)
+	}
 
 	public init(id: String, x: Double, y: Double, width: Double, height: Double, viewBox: Rect?, preserveAspectRatio: SVGPreserveAspectRatio = .default, refX: String? = nil, refY: String? = nil, attributes: SVGPaintAttributes, children: [SVGElement], language: String? = nil, unknownAttributes: [String: String] = [:]) {
 		self.id = id
@@ -1047,7 +1081,7 @@ public enum SVGMeetOrSlice: Equatable, Hashable, Sendable {
 	case slice
 }
 
-private extension SVGPreserveAspectRatioAlign {
+extension SVGPreserveAspectRatioAlign {
 	var usesMidX: Bool {
 		switch self {
 		case .xMidYMin, .xMidYMid, .xMidYMax:
@@ -1145,17 +1179,19 @@ public struct SVGImageData: Equatable, Sendable {
 	public let width: Double
 	public let height: Double
 	public let href: String
+	public let preserveAspectRatio: SVGPreserveAspectRatio
 	public let attributes: SVGPaintAttributes
 	public let language: String?
 	public let unknownAttributes: [String: String]
 
-	public init(id: String, x: Double, y: Double, width: Double, height: Double, href: String, attributes: SVGPaintAttributes, language: String? = nil, unknownAttributes: [String: String] = [:]) {
+	public init(id: String, x: Double, y: Double, width: Double, height: Double, href: String, attributes: SVGPaintAttributes, language: String? = nil, unknownAttributes: [String: String] = [:], preserveAspectRatio: SVGPreserveAspectRatio = .default) {
 		self.id = id
 		self.x = x
 		self.y = y
 		self.width = width
 		self.height = height
 		self.href = href
+		self.preserveAspectRatio = preserveAspectRatio
 		self.attributes = attributes
 		self.language = language
 		self.unknownAttributes = unknownAttributes
@@ -1164,6 +1200,7 @@ public struct SVGImageData: Equatable, Sendable {
 
 /// Data for an SVG `<foreignObject>` element that embeds non-SVG content in a rectangular SVG region.
 public struct SVGForeignObjectData: Equatable, Sendable {
+	var blocks: [SVGForeignBlock] = []
 	public let id: String
 	public let x: Double
 	public let y: Double
@@ -1205,6 +1242,9 @@ public struct SVGTextData: Equatable, Sendable {
 	public let whiteSpace: SVGTextWhiteSpace
 	public let attributes: SVGPaintAttributes
 	public let spans: [SVGTextSpan]
+	// Link elements own ranges of the shared text flow. Keep one element
+	// per anchor, even when it contains several positioned spans.
+	var inlineLinks: [SVGElement] = []
 	public let language: String?
 	public let unknownAttributes: [String: String]
 
@@ -1250,11 +1290,18 @@ public struct SVGTextSpan: Equatable, Sendable {
 	public let whiteSpace: SVGTextWhiteSpace?
 	public let attributes: SVGPaintAttributes?
 	public let textPath: SVGTextPathData?
+	// Keep the XML model intact. CSS whitespace processing also spans
+	// adjacent text nodes and may differ from the stored attribute value.
+	var layoutText: String
+	var inlineLinkIndex: Int?
+	var leadingSpaceIsFragment = false
+	var followedBySpace = false
 	public let language: String?
 	public let unknownAttributes: [String: String]
 
 	public init(text: String, x: Double?, y: Double?, dx: Double, dy: Double, xValues: [Double] = [], yValues: [Double] = [], dxValues: [Double] = [], dyValues: [Double] = [], rotateValues: [Double] = [], fontSize: Double?, fontWeight: String?, textAnchor: SVGTextAnchor? = nil, dominantBaseline: SVGTextDominantBaseline? = nil, alignmentBaseline: SVGTextAlignmentBaseline? = nil, whiteSpace: SVGTextWhiteSpace? = nil, attributes: SVGPaintAttributes?, textPath: SVGTextPathData? = nil, language: String? = nil, unknownAttributes: [String: String] = [:]) {
 		self.text = text
+		self.layoutText = text
 		self.x = x
 		self.y = y
 		self.dx = dx
@@ -1421,6 +1468,7 @@ public struct SVGLinearGradientDef: Equatable, Sendable {
 	public var gradientUnits: SVGGradientUnits
 	public var gradientTransform: Transform
 	public var spreadMethod: SVGGradientSpreadMethod
+	public var colorInterpolation: SVGColorInterpolation
 	public var stops: [SVGGradientStop]
 	public var href: String?
 
@@ -1433,6 +1481,7 @@ public struct SVGLinearGradientDef: Equatable, Sendable {
 		gradientUnits: SVGGradientUnits = .objectBoundingBox,
 		gradientTransform: Transform = .identity,
 		spreadMethod: SVGGradientSpreadMethod = .pad,
+		colorInterpolation: SVGColorInterpolation = .sRGB,
 		stops: [SVGGradientStop] = [],
 		href: String? = nil
 	) {
@@ -1444,6 +1493,7 @@ public struct SVGLinearGradientDef: Equatable, Sendable {
 		self.gradientUnits = gradientUnits
 		self.gradientTransform = gradientTransform
 		self.spreadMethod = spreadMethod
+		self.colorInterpolation = colorInterpolation
 		self.stops = stops
 		self.href = href
 	}
@@ -1461,6 +1511,7 @@ public struct SVGRadialGradientDef: Equatable, Sendable {
 	public var gradientUnits: SVGGradientUnits
 	public var gradientTransform: Transform
 	public var spreadMethod: SVGGradientSpreadMethod
+	public var colorInterpolation: SVGColorInterpolation
 	public var stops: [SVGGradientStop]
 	public var href: String?
 
@@ -1475,6 +1526,7 @@ public struct SVGRadialGradientDef: Equatable, Sendable {
 		gradientUnits: SVGGradientUnits = .objectBoundingBox,
 		gradientTransform: Transform = .identity,
 		spreadMethod: SVGGradientSpreadMethod = .pad,
+		colorInterpolation: SVGColorInterpolation = .sRGB,
 		stops: [SVGGradientStop] = [],
 		href: String? = nil
 	) {
@@ -1488,6 +1540,7 @@ public struct SVGRadialGradientDef: Equatable, Sendable {
 		self.gradientUnits = gradientUnits
 		self.gradientTransform = gradientTransform
 		self.spreadMethod = spreadMethod
+		self.colorInterpolation = colorInterpolation
 		self.stops = stops
 		self.href = href
 	}
@@ -1512,6 +1565,16 @@ public struct SVGFilterDef: Equatable, Sendable {
 	public var filterUnits: SVGFilterUnits
 	public var primitiveUnits: SVGFilterPrimitiveUnits
 	public var primitives: [SVGFilterPrimitive]
+
+	// Common routing and layout attributes supplement the public primitive model.
+	var steps: [SVGFilterStep] = []
+	var linearRGB = true
+	var userSpaceRegion: Rect?
+	var template: String?
+
+	var objectBoundingBoxRegion: Rect? = Rect(x: -0.1, y: -0.1, width: 1.2, height: 1.2)
+	var blurInput: String?
+	var hasCustomBlurSubregion = false
 
 	public init(
 		id: String,
@@ -1699,6 +1762,8 @@ public struct SVGMaskDef: Equatable, Sendable {
 	public var height: Double
 	public var maskUnits: SVGMaskUnits
 	public var maskContentUnits: SVGMaskUnits
+	/// Use only the alpha channel when mask-type is alpha.
+	public var usesAlpha = false
 	public let children: [SVGElement]
 
 	public init(

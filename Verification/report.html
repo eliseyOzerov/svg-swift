@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SwiftSVG · 425 checks</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f7fa;color:#171c29;font:15px/1.35 -apple-system,BlinkMacSystemFont,Arial,sans-serif}
+main{width:min(1150px,96%);margin:18px auto 36px}h1{font-size:clamp(23px,3vw,34px);line-height:1.15;letter-spacing:-.04em;margin:4px 0 12px}
+h2{font-size:21px;margin:0;overflow-wrap:anywhere}small,footer,figcaption,.muted{font-size:13px;color:#46556e}
+section{padding:16px;border:1px solid #d5dae4;border-radius:12px;background:white;min-width:0}
+header,.layout,.filters,.screens,#trace,.jump{display:grid;gap:8px}header{grid-template-columns:repeat(5,1fr);margin:10px 0}
+.layout{grid-template-columns:1.12fr 1fr;grid-template-rows:auto 1fr;gap:12px;align-items:start}
+.filters{grid-template-columns:1.2fr 1fr auto}.screens,#trace{grid-template-columns:1fr 1fr}
+#inspection{grid-column:2;grid-row:1/3;min-width:0}.jump{align-items:center;grid-template-columns:44px 1fr 44px;margin-top:8px}
+.jump div{text-align:center}.jump button{font-size:21px}
+button,input,select{min-width:0;min-height:44px;font:inherit;color:inherit;background:white;border:1px solid #c9d1df;border-radius:8px;padding:7px;line-height:1.14}
+button,select,summary{cursor:pointer;touch-action:manipulation}button:disabled{opacity:.35;cursor:auto}
+button:focus-visible,input:focus-visible,select:focus-visible,button[aria-pressed=true]{outline:2px solid #144797;outline-offset:1px}
+header button{text-align:left;font-size:14px;font-weight:600;line-height:1.15;border-top:4px solid var(--ink)}header b{font-size:22px;display:block;color:var(--ink)}
+.pass,.matching{--ink:#087358}.delta,.swiftOnly{--ink:#2264a8}.fail,.differing{--ink:#aa452d}.gap{--ink:#59657d}.silent,.browserOnly{--ink:#704598}
+#grid{display:grid;grid-template-columns:repeat(25,1fr);gap:3px;margin:6px 0 12px}
+#grid button{font-weight:bold;font-size:12px;color:white;background:var(--ink);border:0;border-radius:3px;aspect-ratio:1;padding:0;min-height:0}
+#grid button[disabled]{opacity:.1}#grid button[aria-pressed=true]{outline:3px solid #101c32;outline-offset:1px}
+#bar,.stack{display:flex;height:12px;border-radius:6px;overflow:hidden;background:#e3e7ed}
+#bar i,.stack i,.legend i{background:var(--ink)}.stack{margin:6px 0;height:9px}
+.legend{display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:13px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px}.legend b{float:right;padding-right:2px}
+#status{background:var(--ink);color:white;font-weight:600;border-radius:5px;padding:5px 8px;display:inline-block;font-size:12px}
+.head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:space-between;margin:3px 0 8px}
+#note,#effects{margin:10px 0;overflow-wrap:anywhere}#effects{font-size:14px}
+.screens:not(:empty),#trace:not(:empty){margin:12px 0}
+img{display:block;width:100%;height:auto;border-radius:5px;border:1px solid #d5dae4;image-rendering:pixelated;background:#f1f3f7}
+figure{margin:0;min-width:0}
+.equal{aspect-ratio:1;display:grid;place-items:center;background:#e3f4ef;border-radius:5px;color:#087358;font-weight:600}
+#scaleKey{grid-column:1/-1;font-size:13px;color:#45546b}
+#scaleKey span{display:inline-flex;align-items:center;margin-right:8px}
+#scaleKey i{width:12px;height:12px;border-radius:2px;display:inline-block;margin-right:4px}figcaption{margin-bottom:4px;font-weight:600}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.45 ui-monospace,monospace;max-height:300px;overflow:auto}
+summary{font-weight:600;color:#194990;padding:12px 0}details{border-top:1px solid #e3e7ed}#tools{display:flex;gap:6px;flex-wrap:wrap}
+#tools button{font-size:14px;font-weight:600;flex:auto;padding:5px 7px}#tools button[aria-pressed=true]{background:#e8f1ff;color:#113e83}
+footer{padding:14px 0}#trace div{border:1px solid #d5dae4;border-radius:6px;padding:12px;font-size:14px;min-width:0;overflow-wrap:anywhere}
+#trace b{display:block;font-size:17px;margin:5px 0}#trace i{display:inline-block;height:14px;width:14px;border:1px solid #72809a;margin-right:6px;border-radius:50%}
+#caption{display:block;padding:4px 0 12px;overflow-wrap:anywhere}#pick{width:100%;margin-top:8px;font-size:16px}
+#placement{margin:-1px 0 10px;font-size:14px;color:#324561}#placement b{color:#087358}#empty{padding:16px}.strict{display:flex;gap:12px;align-items:center;justify-content:space-between}
+#failed{font-weight:700;color:#9e3f2a;font-size:16px}#results{border:none;background:none;padding:0}
+@media(max-width:850px){
+ main{margin:10px auto 30px;width:min(95%,520px)}.layout{grid-template-columns:1fr;gap:8px}
+ #inspection{grid-column:1;grid-row:2}#map{display:none}header{grid-template-columns:repeat(6,1fr);gap:6px}
+ header button{grid-column:span 2;font-size:12px;padding:5px}header button:nth-last-child(-n+2){grid-column:span 3}
+ header button:nth-last-child(-n+2) b{display:inline;margin-right:8px}
+ header b{font-size:18px}#bar{height:8px}section{padding:11px}.screens img{max-width:210px}
+ #trace div{padding:8px}#trace b{font-size:16px}input,select{font-size:16px}.filters{gap:5px}
+ .jump{margin-top:3px}#pick{margin-top:4px}.head h2{font-size:19px}
+ #tools button{font-size:13px}#failed{font-size:14px}#count{font-size:13px}
+}
+@media(max-width:364px){.legend{font-size:12px}.filters{grid-template-columns:1fr 1fr auto}#failed{font-size:13px}header button{font-size:11px}}
+</style>
+<main><small>SwiftSVG · Offscreen · 1× and 2×</small>
+<div class="strict"><h1 id="headline"></h1><span id="failed"></span></div>
+<div id="bar"></div><header></header><div id="placement" hidden></div>
+<div class="layout">
+<section id="results"><div class="filters"><input type="search" placeholder="Search or #ID" aria-label="Search">
+<select id="type" aria-label="Test type"><option value="">All types</option></select><button id="clear">Reset</button></div>
+<select id="pick" aria-label="Choose case"></select>
+<div class="jump"><button id="prev" aria-label="Previous case">‹</button><div id="count" aria-live="polite"></div><button id="next" aria-label="Next case">›</button></div></section>
+<section id="inspection"><small id="scope"></small><div class="head"><h2></h2><span id="status"></span></div>
+<div id="tools"></div><div id="note"></div><div id="trace"></div><div class="screens"></div><div id="effects"></div>
+<small id="caption"></small><details id="data"><summary>Recorded observations</summary><pre id="observations"></pre></details>
+<details id="source"><summary>SVG inputs</summary><pre id="sources"></pre></details></section>
+<section id="map"><small>Index order · 425 roles</small><div id="grid"></div><small>Choose a square or use the search box. Press a category again to clear its filter.</small></section>
+</div><footer></footer></main>
+<script>
+const {rows,summary}=/*DATA*/
+const $=s=>document.querySelector(s)
+const create=(tag,container,text,cls)=>{let e=document.createElement(tag);e.className=cls||'';e.textContent=text??'';container.append(e);return e}
+const labels=summary.sheet
+ ?{pass:'✓ Passed',delta:'≠ Sheet position',silent:'∅ Scripts off',gap:'? Missing proof',fail:'× Image mismatch'}
+ :{pass:'✓ Passed',silent:'∅ No A/B change',delta:'≠ Other differences',fail:'× No target or response',gap:'? Missing proof'}
+const titles={frozen:'Frozen',control:'Focused',supplemental:'Extra'}
+const codes={frozen:'Original pair',supplemental:'Supplemental pair',control:'Focused pair'}
+for(const key of Object.keys(summary.variants)){
+ titles[key]='Test '+key.slice(7)
+ codes[key]=titles[key]
+}
+if(summary.runtime)titles.runtime='Runtime'
+const start=346
+const scriptIDs=new Set(summary.disabled_script_ids||[])
+const atPosition=r=>r.control&&r.status==='PIXEL DIFFERENCE'&&summary.sheet&&!summary.sheet.affected.includes(r.id)
+// Separate causes on the sheet inspector. Preserve the strict group and
+// verdict in each observation, even when both renderers agree in place.
+function category(r){
+ if(!summary.sheet||r.status==='PASS')return r.group
+ if(scriptIDs.has(r.id))return 'silent'
+ if(atPosition(r))return 'delta'
+ return r.status==='PIXEL DIFFERENCE'?'fail':'gap'
+}
+let filter='',selected=start,scale=1,mode='',drawings=false,showHeat=false,sheet=false,results=rows
+$('#headline').textContent=summary.total-summary.failed+' / '+summary.total+' strict passes'
+$('#failed').textContent=summary.failed+' failed'
+$('footer').textContent=summary.original_frames.toLocaleString('en-US')+' frozen comparisons · '+(summary.supplemental_frames+summary.control_frames+summary.variant_frames).toLocaleString('en-US')+' additional comparisons · Chromium '+summary.browser.version+' · '+summary.unit_tests+' package tests passed. Pixel differences require review. Missing proof fails the gate.'
+if(summary.runtime)$('footer').textContent+=' '+summary.runtime.passed+'/'+summary.runtime.total+' separate runtime controls passed.'
+if(summary.disabled_script_ids) $('footer').textContent+=' '+summary.disabled_script_ids.length+' script cases stayed inert.'
+if(summary.reference_conflicts?.minimum) $('footer').textContent+=' Identical SVG requests produced conflicting browser captures. At least '+summary.reference_conflicts.minimum+' frames must differ.'
+if(summary.sheet){
+ const e=$('#placement')
+ e.hidden=false
+ create('b',e,summary.sheet.exact+' / '+summary.sheet.total+' visuals exact')
+ e.append(' at matching sheet positions')
+}
+const conflicts=new Map()
+for(const g of summary.reference_conflicts?.groups||[])for(const filename of g.names)conflicts.set(filename,g)
+for(const key of Object.keys(labels)){
+ const n=rows.filter(r=>category(r)===key).length
+ create('i',$('#bar'),'',key).style.width=(n*100/rows.length)+'%'
+ const button=create('button',$('header'),'',key);create('b',button,n);button.append(labels[key])
+ button.onclick=()=>{filter=key===filter?'':key;search()}
+}
+const isInteraction=r=>!['frozen','supplemental','semantic','metadata'].includes(r.route)
+create('option',$('#type'),'All interactions').value='interactions'
+create('option',$('#type'),'All visual checks').value='visual'
+if(summary.sheet)create('option',$('#type'),'Position differences ('+rows.filter(atPosition).length+')').value='position'
+if(scriptIDs.size)create('option',$('#type'),'Scripts off ('+scriptIDs.size+')').value='disabled'
+for(const k of [...new Set(rows.map(r=>r.route))].sort())create('option',$('#type'),k).value=k
+for(const r of rows){
+ const group=category(r)
+ const button=create('button',$('#grid'),labels[group][0],group)
+ button.title='#'+r.id+' '+r.name+' · '+r.status;button.setAttribute('aria-label',button.title)
+ button.onclick=()=>choose(r.id)
+}
+function choose(id){
+ selected=id;mode='';drawings=false;sheet=false;draw()
+}
+function search(preferred){
+ const term=$('input').value.trim().toLowerCase(),route=$('#type').value
+ for(const button of $('header').children)button.setAttribute('aria-pressed',String(filter===button.className))
+ results=[];$('#pick').replaceChildren()
+ for(const r of rows){
+  const found=(!filter||filter===category(r))&&(!route||route===r.route||(route==='interactions'&&isInteraction(r))||(route==='visual'&&r.control)||
+    (route==='position'&&atPosition(r))||(route==='disabled'&&scriptIDs.has(r.id)))&&
+    (term.startsWith('#')?'#'+r.id===term:[r.name,r.note,r.status,r.effect,r.interior,r.focused,r.browserMethod,...Object.keys(titles).map(k=>r[k]?.description)].join(' ').toLowerCase().includes(term))
+  $('#grid').children[r.id-1].disabled=!found
+  if(found){
+   results.push(r)
+   create('option',$('#pick'),'#'+r.id+' · '+r.name+' · '+r.role).value=r.id
+  }
+ }
+ $('#pick').disabled=!results.length
+ choose(results.find(r=>r.id===preferred)?.id||results[0]?.id)
+}
+function action(label,active,fn){
+ const b=create('button',$('#tools'),label);b.setAttribute('aria-pressed',String(active));b.onclick=()=>{fn();draw()}
+}
+function details(r){
+ if($('#data').open){
+  const raw={...r};delete raw.probe
+  for(const key of Object.keys(titles))if(r[key]){
+   const {images,heat,drawings,inputs,sheet,...d}=r[key]
+   if(sheet){
+    const {images,heat,drawings,...measurements}=sheet
+    d.sheet=measurements
+   }
+   raw[key]=d
+  }
+  $('#observations').textContent=JSON.stringify(raw,null,2)
+ }
+ if($('#source').open){
+  const lines=[]
+  if(r.probe)lines.push('Probe A\n'+r.probe.a,'Probe B\n'+r.probe.b)
+  for(const key of Object.keys(titles))if(r[key])r[key].inputs.forEach((s,i)=>{
+   const names=key==='runtime'?['A','B','Control A','Control B']:['A','B','Equivalent A','Equivalent B']
+   lines.push(titles[key]+' · '+names[i]+' · '+s.w+' × '+s.h+' · '+s.t+'s\n'+s.svg)
+  })
+  $('#sources').textContent=lines.join('\n\n')
+ }
+}
+function conflictNote(r,key){
+ if(key!=='frozen')return ''
+ const prefix='row-'+String(r.id).padStart(3,'0')+'-'
+ const sides=['a','b'].filter(side=>conflicts.has(prefix+side+'@'+scale+'x.png'))
+ return sides.length?' · Conflicting browser captures for input '+sides.join(' and ').toUpperCase():''
+}
+function inspectBehavior(r){
+ const color=v=>v==='rgb(255, 0, 0)'?'red':v==='rgb(0, 255, 0)'?'lime':v
+ const text=v=>v==null?'No observable value':typeof v==='object'?JSON.stringify(v):String(v)
+ function format(v,native){
+  if(r.route==='event'||r.route==='script'||r.route==='view'){
+   if(native)return [v.color,v.delivery+(v.edges.length?' · x '+v.edges.join(' → '):'')]
+   if(r.route==='view')return [color(v.color),v.fragment]
+   return [color(v),r.browserMethod||'Document mounted']
+  }
+  if(r.route==='semantic'){
+   if(native)return [v.model==='no typed observation'?(v.raw?'Raw only':'No typed value'):v.model,v.raw||'Public model']
+   if(r.id===79)return [v.imageControl,'Image control only']
+   return [text(v),'Browser property']
+  }
+  if(r.route==='accessibility')return native?[v.axValue??(v.accessible.length?'Element found':'No target'),v.accessible.join(', ')||'AppKit accessibility']:
+     [r.browserContrast?'Tree differs':'No contrast','Chromium accessibility']
+  if(r.route==='focus')return [(native?v.focus:v)?'Focused':'No focus',native?v.delivery:r.name]
+  if(r.route==='cursor')return [native?(v.cursor??'Unobserved'):v,native?v.delivery:'Computed cursor']
+  let list=native?v.activation:v.center
+  return [list.length?list.join(', '):'No activation',v.axValue||v.policy||('Outside · '+(v.outside.length?v.outside.join(', '):'none'))]
+ }
+ $('#note').textContent=r.probe?.expected||r.note
+ if(r.route==='metadata'){
+   $('#caption').textContent='Named test passed. The assertion covers the metadata behavior only.'
+   return
+ }
+ for(const [name,values,native] of [['Chromium',r.browser,false],['SwiftSVG',r.native,true]])values.forEach((v,i)=>{
+    const cell=create('div',$('#trace'),name+' · '+(i?'B':'A')), [value,hint]=format(v,native)
+    const b=create('b',cell,'');if(['red','lime'].includes(value))create('i',b,'').style.background=value;b.append(value)
+    create('small',cell,hint)
+ })
+ $('#caption').textContent=(r.browserContrast?'':'No browser contrast for this pair. ')+
+   ((r.route==='script'||r.route==='event')?'SwiftSVG leaves embedded scripts disabled. The browser test requests a script-driven color change. '+(r.status==='NO TAP CONTROL'||r.status==='NO HOVER CONTROL'?'The offscreen gesture control also failed.':''):
+   summary.native_ax_only?.passed.includes(r.id)?'AppKit reported both expected values. Chromium exposed no contrast for this property.':
+   r.route==='accessibility'?(r.status==='PASS'?'The accessible target and measured property matched both browser cases.':'A native label alone cannot verify a different accessibility property.'):
+   r.route==='link'?'The URL request stays inside the test. Browser policy observations use offline fixtures.':
+   r.route==='semantic'?'Stored properties alone cannot prove behavior.'+(r.runtime?' See Runtime for separate controls.':''):
+   'A and B use separate inputs in an offscreen host.')
+}
+function inspectRuntime(r){
+ const d=r.runtime,v=d[scale+'x']
+ for(const x of [1,2])action(x+'×',x===scale,()=>scale=x)
+ action(drawings?'Show test':'Show controls',drawings,()=>drawings=!drawings)
+ const files=drawings?d.drawings:d.images
+ $('#note').textContent=d.description+' · '+(v.passed?'Control passed':'Control failed')+' at '+scale+'×'
+ for(const i of [0,2,1,3]){
+  const title=(i<2?'Chromium':'SwiftSVG')+(drawings?' control':'')+(i%2?' B':' A')
+  const figure=create('figure',$('.screens'));create('figcaption',figure,title)
+  const img=create('img',figure);img.alt=title+' '+r.name;img.src='data:image/png;base64,'+files[4*(scale-1)+i]
+ }
+ const area=$('#effects')
+ create('strong',area,drawings?'Control pair':'Attribute pair')
+ create('div',area,drawings?v.controlChange+' browser pixels changed between controls':
+   'A → B changed '+v.originalBrowser+' Chromium pixels and '+v.nativeChange+' SwiftSVG pixels')
+ create('div',area,(drawings?v.controlErrors:v.subjectErrors).join(' / ')+' differing pixels between engines for A / B')
+ $('#caption').textContent=({equivalent:'SwiftSVG is checked against equivalent Chromium drawings.',
+   geometry:'Native curved text is checked with straight controls and geometry assertions.',
+   inert:'The attribute stays inactive alongside a separate positive control.',
+   alternative:'A different syntax provides a working control.'})[d.kind]+' The original verdict is unchanged.'
+}
+function inspectVisual(r,key){
+ const strict=r[key],s=scale-1,tile=sheet&&strict.sheet
+ const d=tile?{...strict,...tile}:strict
+ if(tile)for(const k of ['images','drawings'])if(tile[k])d[k]=tile[k].map((image,i)=>image??strict[k][i])
+ if(strict.sheet)action('Sheet position',!!tile,()=>sheet=!sheet)
+ for(const x of [1,2])action(x+'×',x===scale,()=>scale=x)
+ if(d.drawings)action(drawings?'Show test':'Equivalents',drawings,()=>drawings=!drawings)
+ if(!drawings&&d.changed.some(Boolean))action('Differences',showHeat,()=>showHeat=!showHeat)
+ const files=drawings?d.drawings:d.images
+ const origin=tile?'Sheet at ('+tile.position.join(', ')+') CSS px':(d.description||'Original frozen comparison')
+ $('#note').textContent=origin+' · '+(drawings?'Simpler expected drawings':
+    (d.changed[2*s]+d.changed[2*s+1]).toLocaleString('en-US')+' differing pixels at '+scale+'×')+conflictNote(r,key)
+ for(const i of [0,2,1,3]){
+  const title=['Chromium A','Chromium B','SwiftSVG A','SwiftSVG B'][i]
+  const figure=create('figure',$('.screens'));create('figcaption',figure,title)
+  const img=create('img',figure);img.alt=title+' '+r.name;img.src='data:image/png;base64,'+files[4*s+i]
+ }
+ if(!drawings&&showHeat&&d.changed.some(Boolean)){
+   for(const i of [0,1]){
+     const n=2*s+i, label='Difference '+(i?'B':'A'), count=d.changed[n]
+     const figure=create('figure',$('.screens'));create('figcaption',figure,label+' · '+count.toLocaleString('en-US')+' px')
+     if(count){
+       const img=create('img',figure)
+       img.alt=label+' for '+r.name+' · '+count+' pixels'
+       img.src='data:image/png;base64,'+d.heat[n]
+     }else create('div',figure,'✓ Exact','equal')
+   }
+   const key=create('div',$('.screens'),'Peak channel difference · ');key.id='scaleKey'
+   for(const [color,label] of [['#4790d3','1–16'],['#ffb139','17–80'],['#fd474d','81–255']]){
+     const span=create('span',key);create('i',span).style.background=color;span.append(label)
+   }
+ }
+ const area=$('#effects')
+ if(drawings){
+   for(const [name,values] of [['Chromium',d.browserReference],['SwiftSVG',d.nativeReference]])
+     create('div',area,name+' · '+(values[2*s]+values[2*s+1])+' pixels differ from the test drawings')
+ }else{
+   const counts=d.effects[s],total=Object.values(counts).reduce((a,b)=>a+b,0)
+   create('strong',area,d.effect)
+   create('div',area,total.toLocaleString('en-US')+' pixels changed between A and B')
+   const stack=create('div',area,'','stack'),legend=create('div',area,'','legend')
+   for(const [k,label] of Object.entries({browserOnly:'Chromium only',swiftOnly:'SwiftSVG only',matching:'Same change',differing:'Different change'})){
+     create('i',stack,'',k).style.width=(100*counts[k]/(total||1))+'%'
+     const entry=create('span',legend);create('i',entry,'',k);entry.append(label);create('b',entry,counts[k].toLocaleString('en-US'))
+   }
+   if(d.interiors[s].sampled)create('small',area,'Flat regions · '+d.interiors[s].different+' of '+d.interiors[s].sampled+' centers differ')
+ }
+ let lines=[r.focused?'Focused result · '+r.focused+'.':'',r.status==='PIXEL DIFFERENCE'?'Strict failure · '+codes[r.selected]+'.':'']
+ if(tile)lines.unshift('Separate measurement at the Chromium position. The strict result compares isolated SwiftUI output.')
+ if(r.variantCount)lines.push(r.variantCount+' additional pairs checked at both scales.')
+ if(r.id===346)lines.push('The frozen and focused pairs use equal deviations. Test 3 compares unequal horizontal and vertical deviations.')
+ if(r.id===115)lines.push('The frozen pair compares an empty filter with zero blur. The focused pair uses positive blur.')
+ if(r.id===160&&key==='frozen')lines.push('The local image target is missing. Chromium draws an error icon. SwiftSVG leaves the area transparent. The focused pair uses valid embedded images.')
+ if(!r.control)lines.push('These images are context only. See the separate test result.')
+ $('#caption').textContent=lines.filter(Boolean).join(' ')
+}
+function draw(){
+ const r=rows[selected-1],index=results.indexOf(r)
+ $('#inspection').hidden=!r;$('#pick').value=selected||''
+ $('#count').textContent=r?'Case '+(index+1)+' of '+results.length:'No matches'
+ $('#prev').disabled=index<=0;$('#next').disabled=!r||index===results.length-1
+ for(const b of $('#grid').children)b.setAttribute('aria-pressed',String(!!r&&b===$('#grid').children[selected-1]))
+ if(!r)return
+ const key=mode||r.selected
+ $('#scope').textContent='#'+r.id+' · '+r.role+' · '+(titles[key]||r.route)
+ $('h2').textContent=r.name
+ $('#status').textContent=r.status==='PIXEL DIFFERENCE'?(titles[r.selected]+' mismatch').toUpperCase():r.status
+ $('#status').className=category(r)
+ for(const sel of ['.screens','#tools','#trace','#effects','#note','#caption'])$(sel).replaceChildren()
+ if(!r[key]?.sheet)sheet=false
+ if(!r.control)action(r.route==='metadata'?'Named test':'Observations',key===r.route,()=>{mode=r.route;drawings=false})
+ for(const k of Object.keys(titles))if(r[k])action(titles[k],k===key,()=>{mode=k;drawings=false})
+ if(key==='runtime')inspectRuntime(r);else if(titles[key])inspectVisual(r,key);else inspectBehavior(r)
+ details(r)
+}
+$('#prev').onclick=()=>choose(results[results.indexOf(rows[selected-1])-1].id)
+$('#next').onclick=()=>choose(results[results.indexOf(rows[selected-1])+1].id)
+$('#pick').onchange=()=>choose(Number($('#pick').value))
+$('#data').ontoggle=$('#source').ontoggle=()=>{if(selected)details(rows[selected-1])}
+$('input').oninput=()=>search();$('#type').onchange=()=>search()
+$('#clear').onclick=()=>{filter='';$('#type').value='';$('input').value='';scale=1;showHeat=false;search(start)}
+search(Number(location.hash.slice(1))||start)
+</script></html>

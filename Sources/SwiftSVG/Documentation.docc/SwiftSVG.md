@@ -10,7 +10,7 @@ The package can display supported SVG geometry with ``SVG``, convert editable ``
 
 XML parsing is handled by Foundation's `XMLParser`, with `FoundationXML` imported where that platform separates XML support from the main Foundation module.
 
-The parser/model coverage is broader than the native SwiftUI renderer. The renderer currently draws the path, basic-shape, container, nested viewport, simple reuse, linear-gradient, radial-gradient, gradient-spread, simple pattern, local clip-path, local mask, basic text-run, local marker, and clock-based animation subset that can map through SwiftUI and CoreGraphics drawing APIs. Advanced text layout, filters, contextual marker paint, raster images, motion paths, event timing, and advanced paint-server behavior are preserved in the model but are not full native-renderer features yet.
+The model preserves more SVG features than the renderer supports. Native drawing includes geometry, styled text, patterns, gradients, markers, masks, embedded images and local shape filters. The renderer supports clock and event timing, native callbacks, link activation and accessibility. Embedded scripts remain inert. See <doc:RenderingSVG> for scope.
 
 ## Quick Start
 
@@ -95,6 +95,8 @@ Render-affecting features also move through visual validation fixtures. See <doc
 
 - ``SVG``
 - ``SVGRenderOptions``
+- ``SVGEvent``
+- ``SVGLinkRequest``
 
 ### Geometry and Paths
 

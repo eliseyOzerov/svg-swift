@@ -120,16 +120,26 @@ import Testing
 	])
 }
 
+@Test func invalidPathTailsStopAtTheLastCompleteCommand() {
+	#expect(SVGPathDataParser.parseCommands("1 2").isEmpty)
+	#expect(SVGPathDataParser.parseCommands("M8 9Z 2 3") == [.move(to: Point(8, 9)), .close])
+	#expect(SVGPathDataParser.parseCommands("M8 9L1e900 0") == [.move(to: Point(8, 9))])
+}
+
 @Test func svgPathParserConvertsArcsToCubics() throws {
 	let path = SVGPathDataParser.parse("M 0 0 A 10 10 0 0 1 10 10")
 
 	#expect(path.commands.count == 2)
-	guard case .cubic(let end, _, _) = path.commands[1] else {
+	guard case .cubic(let end, let a, let b) = path.commands[1] else {
 		Issue.record("Expected arc to become a cubic")
 		return
 	}
 
 	#expect(end.distance(to: Point(10, 10)) < 0.000001)
+	let midX = (3 * a.x + 3 * b.x + end.x) / 8
+	let midY = (3 * a.y + 3 * b.y + end.y) / 8
+	let diagonal = 10 / Double(2).squareRoot()
+	#expect(Point(midX, midY).distance(to: Point(diagonal, 10 - diagonal)) < 0.000001)
 }
 
 @Test func svgPathParserTreatsRepeatedArcArgumentsAsImplicitCommands() throws {
