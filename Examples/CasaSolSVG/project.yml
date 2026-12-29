@@ -1,0 +1,82 @@
+name: CasaSolSVG
+options:
+  deploymentTarget:
+    iOS: "18.0"
+  xcodeVersion: "16.3"
+  createIntermediateGroups: true
+packages:
+  SwiftSVG:
+    path: ../..
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    GENERATE_INFOPLIST_FILE: YES
+    TARGETED_DEVICE_FAMILY: "1"
+targets:
+  CasaSolSVG:
+    type: application
+    platform: iOS
+    sources: [CasaSolSVG]
+    dependencies:
+      - package: SwiftSVG
+        product: SwiftSVG
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.swiftsvg.examples.CasaSolSVG
+        INFOPLIST_KEY_CFBundleDisplayName: Casa Sol SVG
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UIUserInterfaceStyle: Dark
+  CasaSolSVGUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [CasaSolSVGUITests]
+    dependencies:
+      - target: CasaSolSVG
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.swiftsvg.examples.CasaSolSVGUITests
+  CasaSolControls:
+    type: application
+    platform: iOS
+    sources:
+      - path: CasaSolControls
+      - path: CasaSolSVG/CasaSol.svg
+        buildPhase: resources
+    buildToolPlugins:
+      - plugin: SwiftSVGControls
+        package: SwiftSVG
+    dependencies:
+      - package: SwiftSVG
+        product: SwiftSVG
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.swiftsvg.examples.CasaSolControls
+        INFOPLIST_KEY_CFBundleDisplayName: Casa Sol Controls
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UIUserInterfaceStyle: Dark
+  CasaSolControlsUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [CasaSolControlsUITests]
+    dependencies:
+      - target: CasaSolControls
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.swiftsvg.examples.CasaSolControlsUITests
+schemes:
+  CasaSolSVG:
+    build:
+      targets:
+        CasaSolSVG: all
+    test:
+      targets: [CasaSolSVGUITests]
+  CasaSolControls:
+    build:
+      targets:
+        CasaSolControls: all
+    test:
+      targets: [CasaSolControlsUITests]

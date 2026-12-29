@@ -15,6 +15,9 @@ struct SVGInteractionScene {
 		var disabled: Bool
 		var frame: CGRect = .null
 		var eventKinds = Set<SVGEvent.Kind>()
+		// In the full event tree, sibling positions in the source stay
+		// stable when display animation removes earlier painted nodes.
+		var sourceIndex: Int?
 
 		var url: URL? {
 			guard let href = link?.href?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -319,7 +322,7 @@ extension SVGCanvasRenderer {
 			root = scene.nodes.count
 			scene.nodes.append(.init(id: id, parent: nil, attributes: [:], link: nil, label: "", help: "",
 				hidden: document.unknownAttributes["aria-hidden"] == "true",
-				disabled: document.unknownAttributes["aria-disabled"] == "true", eventKinds: interests.kinds(for: id)))
+				disabled: document.unknownAttributes["aria-disabled"] == "true", eventKinds: interests.kinds(for: id), sourceIndex: -1))
 		}
 		var stack = [Branch(renderer: self, elements: document.elements, parent: root, transform: transform, clips: clips)]
 		while var branch = stack.popLast() {
@@ -327,7 +330,7 @@ extension SVGCanvasRenderer {
 			let element = branch.elements[branch.cursor]
 			branch.cursor += 1
 			if branch.cursor < branch.elements.count { stack.append(branch) }
-			if let child = branch.renderer.collect(element, in: &scene, timeline: timeline, parent: branch.parent,
+			if let child = branch.renderer.collect(element, at: branch.cursor - 1, in: &scene, timeline: timeline, parent: branch.parent,
 												   transform: branch.transform, clips: branch.clips) {
 				stack.append(child)
 			}
@@ -338,7 +341,7 @@ extension SVGCanvasRenderer {
 	/// Geometry links and inline anchors share URL, label and disabled
 	/// state resolution. Only the source of their hit regions differs.
 	private func addNode(for element: SVGElement, to scene: inout SVGInteractionScene, parent: Int?,
-						 text: String? = nil, defaultRole: String? = nil) -> Int {
+						 sourceIndex: Int, text: String? = nil, defaultRole: String? = nil) -> Int {
 		let id = element.elementID
 		let parentEvents = parent.map { scene.nodes[$0].eventKinds } ?? []
 		let events = scene.interests.kinds(for: id).union(parentEvents)
@@ -356,11 +359,12 @@ extension SVGCanvasRenderer {
 		let disabled = attributes["aria-disabled"] == "true" || (parent.map { scene.nodes[$0].disabled } ?? false)
 		let index = scene.nodes.count
 		scene.nodes.append(.init(id: id, parent: parent, attributes: attributes, link: link, label: label, help: help,
-								 hidden: hidden, disabled: disabled, eventKinds: events))
+								 hidden: hidden, disabled: disabled, eventKinds: events,
+								 sourceIndex: scene.interests.isEmpty ? nil : sourceIndex))
 		return index
 	}
 
-	private func collect(_ source: SVGElement, in scene: inout SVGInteractionScene, timeline: SVGAnimationTimeline?,
+	private func collect(_ source: SVGElement, at sourceIndex: Int, in scene: inout SVGInteractionScene, timeline: SVGAnimationTimeline?,
 						 parent: Int?, transform: Transform, clips: [SVGInteractionScene.Clip]) -> Branch? {
 		let element = (timeline?.applying(to: source) ?? source).viewportRepresentation
 		guard let attrs = element.attributes, attrs.display != .none else { return nil }
@@ -386,7 +390,7 @@ extension SVGCanvasRenderer {
 			let role: String? = if case .text(let data) = element, textTarget {
 				data.inlineLinks.isEmpty ? "text" : "group"
 			} else { nil }
-			index = addNode(for: element, to: &scene, parent: parent, defaultRole: role)
+			index = addNode(for: element, to: &scene, parent: parent, sourceIndex: sourceIndex, defaultRole: role)
 		}
 		var clips = clips
 		var path = element.geometryPath?.cgPath
@@ -440,7 +444,7 @@ extension SVGCanvasRenderer {
 			if !text.inlineLinks.isEmpty {
 				let labels = text.inlineLabels
 				for (i, anchor) in text.inlineLinks.enumerated() where anchor.hasInteractionAttributes || !scene.interests.isEmpty {
-					anchors[i] = addNode(for: anchor, to: &scene, parent: index, text: labels[i])
+					anchors[i] = addNode(for: anchor, to: &scene, parent: index, sourceIndex: i, text: labels[i])
 				}
 			}
 			for run in textLayout.runs {

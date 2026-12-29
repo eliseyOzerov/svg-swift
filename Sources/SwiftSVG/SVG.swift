@@ -330,6 +330,11 @@ public struct SVGRenderOptions {
 	public var animationsEnabled: Bool
 	/// A fixed document time in seconds for deterministic animation snapshots, or `nil` for live SwiftUI timeline rendering.
 	public var animationTime: TimeInterval?
+	/// For externally driven playback, permit live Canvas painting at explicit
+	/// animation times. Leave false for pixel-accurate fixed-time snapshots.
+	public var usesLivePainting = false
+	/// Element paint edits applied after sampling animation, without restarting playback.
+	public var paintOverrides = SVGPaintOverrides()
 	/// Whether SVG paint is rendered as authored or as the current SwiftUI foreground style.
 	public var renderingMode: SVGRenderingMode
 	/// An optional root fill color override applied to rendered shapes and text.
@@ -449,7 +454,23 @@ struct SVGCanvasRenderer {
 	var animationTime: TimeInterval?
 	var animationPlan: SVGAnimationPlan?
 	var animationTimeline: SVGAnimationTimeline? {
-		animationTime.map { SVGAnimationTimeline(document: document, time: $0, plan: animationPlan) }
+		guard animationTime != nil || !options.paintOverrides.isEmpty else { return nil }
+		return SVGAnimationTimeline(document: document, time: animationTime, plan: animationPlan,
+									paintOverrides: options.paintOverrides)
+	}
+
+	// During timeline playback, let Canvas retain vector operations rather
+	// than building device-sized CPU bitmaps for every shape on every tick.
+	// Explicit snapshots and static documents keep exact device coverage.
+	var isLivePainting: Bool {
+		options.animationsEnabled && animationPlan != nil && animationTime != nil &&
+			(options.animationTime == nil || options.usesLivePainting)
+	}
+
+	func prefersNativePainting(for attributes: SVGPaintAttributes) -> Bool {
+		isLivePainting &&
+			attributes.shapeRendering != .crispEdges && attributes.shapeRendering != .geometricPrecision &&
+			attributes.filterID == nil && attributes.maskID == nil
 	}
 
 	var activeReferences: Set<String> = []
@@ -497,16 +518,21 @@ struct SVGCanvasRenderer {
 		renderer.canvasViewport = CGRect(origin: .zero, size: size)
 			.intersection(context.clipBoundingRect).applying(context.transform)
 		var canvas = context
-		canvas.opacity *= options.opacity * document.rootAttributes.opacity
 		if let clip = document.rootAttributes.viewportClip {
 			renderer.clipViewport(clip.rect(in: size), in: &canvas)
 		}
 		guard !renderer.canvasViewport.isEmpty else { return }
+		let animationTimeline = self.animationTimeline
+		if let frame = renderer.livePainting(scale: canvas.environment.displayScale, timeline: animationTimeline,
+											 transform: canvas.transform) {
+			canvas.withCGContext { frame.draw(in: $0) }
+			return
+		}
+		canvas.opacity *= options.opacity * document.rootAttributes.opacity
 		canvas.drawLayer { layer in
 			layer.concatenate(transform.cgAffineTransform)
 			layer.concatenate(document.rootAttributes.transform.cgAffineTransform)
 			applyClip(attributes: document.rootAttributes, bounds: document.viewBox, in: &layer)
-			let animationTimeline = self.animationTimeline
 			if options.renderingMode == .original, options.fillColor == nil, options.strokeColor == nil,
 			   options.strokeWidth == nil, SVGSolidPainting.draw(renderer, timeline: animationTimeline, in: layer) { return }
 			renderer.renderSiblings(document.elements, timeline: animationTimeline, in: &layer)
@@ -680,7 +706,8 @@ struct SVGCanvasRenderer {
 			layer.concatenate(attributes.transform.cgAffineTransform)
 			let cgPath = model.cgPath
 			let crisp = attributes.shapeRendering == .crispEdges
-			let straight = !crisp && !oval && options.renderingMode == .original &&
+			let deviceCoverage = !prefersNativePainting(for: attributes)
+			let straight = deviceCoverage && !crisp && !oval && options.renderingMode == .original &&
 				model.commands.count <= 8192 && model.commands.allSatisfy {
 					switch $0 {
 					case .rect, .move, .line, .close: true
@@ -689,8 +716,13 @@ struct SVGCanvasRenderer {
 				}
 			let spans = crisp ? SVGDeviceCoverage.crisp(cgPath, model: model, oval: oval,
 				rule: attributes.fillRule, viewport: canvasViewport, in: layer) : nil
-			let path = SwiftUI.Path(cgPath)
 			let pathBounds = cgPath.svgBounds
+			let strokeWidth = options.strokeWidth ?? attributes.strokeWidth
+			// A generic four-arc path is costly to rasterize every tick. Keep
+			// the original traversal for visible strokes. A zero-width stroke
+			// must not change the fill contour. Markers use the model below.
+			let nativeOval = oval && !deviceCoverage && (!combined || strokeWidth == 0) && !pathBounds.cgRect.isEmpty
+			let path = nativeOval ? SwiftUI.Path(ellipseIn: pathBounds.cgRect) : SwiftUI.Path(cgPath)
 			applyClip(attributes: attributes, bounds: pathBounds, in: &layer)
 			drawShapeLayer(model: model, oval: oval, path: cgPath, attributes: attributes, bounds: pathBounds, backdrop: backdrop,
 				opacity: inheritedOpacity * attributes.opacity, forceStroke: forceStroke, in: &layer) { maskedLayer in
@@ -706,12 +738,12 @@ struct SVGCanvasRenderer {
 					switch operation {
 					case .fill:
 						if !forceStroke {
-							if !crisp, options.renderingMode == .original, options.fillColor == nil,
+							if deviceCoverage, !crisp, options.renderingMode == .original, options.fillColor == nil,
 								case .rect(let rect) = model.commands.first, model.commands.count == 1,
 								let color = SVGRasterSurface.color(attributes.fill, current: attributes.color),
 								SVGDeviceCoverage.rectangle(rect.cgRect, color: color,
 									opacity: opacity * attributes.fillOpacity, in: maskedLayer) { continue }
-							if !crisp, options.renderingMode == .original, options.fillColor == nil,
+							if deviceCoverage, !crisp, options.renderingMode == .original, options.fillColor == nil,
 								SVGDeviceCoverage.rounded(model, oval: oval, bounds: pathBounds, attributes: attributes,
 									opacity: opacity, viewport: canvasViewport, in: maskedLayer) { continue }
 							if straight, options.fillColor == nil,
@@ -719,11 +751,10 @@ struct SVGCanvasRenderer {
 								SVGPathCoverage.draw(cgPath, rule: attributes.fillRule, color: color,
 									opacity: opacity * attributes.fillOpacity, viewport: canvasViewport, in: maskedLayer) { continue }
 							fill(path: spans ?? path, bounds: pathBounds, paint: attributes.fill, currentColor: attributes.color, opacity: opacity * attributes.fillOpacity, fillRule: attributes.fillRule,
-								antialiased: !crisp || spans != nil, backdrop: !combined && attributes.transform == .identity &&
+								antialiased: !crisp || spans != nil, liveShading: !deviceCoverage, backdrop: !combined && attributes.transform == .identity &&
 									attributes.filterID == nil && attributes.maskID == nil ? backdrop : nil, in: &maskedLayer)
 						}
 					case .stroke:
-						let strokeWidth = options.strokeWidth ?? attributes.strokeWidth
 						let strokeOpacity = opacity * attributes.strokeOpacity
 						if options.strokeColor == nil, options.renderingMode == .original, !attributes.nonScalingStroke,
 							let gradient = SVGGradientPaint(attributes.stroke, bounds: pathBounds, defs: document.defs),
@@ -746,7 +777,7 @@ struct SVGCanvasRenderer {
 								output.fill(edges ?? SwiftUI.Path(outline), with: shading, style: FillStyle(antialiased: !crisp || edges != nil))
 								continue
 							}
-							if options.renderingMode == .original, options.strokeColor == nil,
+							if deviceCoverage, options.renderingMode == .original, options.strokeColor == nil,
 								let color = SVGRasterSurface.color(attributes.stroke, current: attributes.color),
 								SVGStrokeContour.draw(model, arcPath: sourcePath?.devicePath, attributes: attributes, width: strokeWidth,
 									color: color, opacity: strokeOpacity, viewport: canvasViewport, in: maskedLayer) { continue }
@@ -1427,15 +1458,23 @@ struct SVGCanvasRenderer {
 		return .winding
 	}
 
-	private func fill(path: SwiftUI.Path, bounds: Rect, paint: SVGPaint, currentColor: Color, opacity: Double, fillRule: FillRule, antialiased: Bool = true, backdrop: SVGRectData? = nil, in context: inout GraphicsContext) {
+	private func fill(path: SwiftUI.Path, bounds: Rect, paint: SVGPaint, currentColor: Color, opacity: Double, fillRule: FillRule,
+					  antialiased: Bool = true, liveShading: Bool = false, backdrop: SVGRectData? = nil, in context: inout GraphicsContext) {
 		if let fillColor = options.fillColor, paint.hasRenderablePaint {
 			context.fill(path, with: .color(fillColor.opacity(opacity)), style: FillStyle(eoFill: fillRule == .evenOdd, antialiased: antialiased))
 		} else if options.renderingMode == .template, paint.hasRenderablePaint {
 			drawWithOpacity(opacity, in: &context) { layer in
 				layer.fill(path, with: .foreground, style: FillStyle(eoFill: fillRule == .evenOdd, antialiased: antialiased))
 			}
-		} else if let patternID = patternID(from: paint), let pattern = document.defs.patterns[patternID] {
+		} else if let id = paintServerID(from: paint), let pattern = document.defs.patterns[id] {
 			fill(path: path, bounds: bounds, pattern: pattern, opacity: opacity, fillRule: fillRule, in: &context)
+		} else if liveShading,
+			let id = paintServerID(from: paint), let gradient = document.defs.linearGradients[id],
+			gradient.supportsLiveShading, bounds.width > 0, bounds.height > 0,
+			let shading = linearGradientShading(gradient, opacity: opacity, bounds: bounds) {
+			// Native Canvas shading avoids materializing a gradient bitmap per tick.
+			// Keep its gradient in local coordinates and transform both together.
+			context.fill(path, with: shading, style: FillStyle(eoFill: fillRule == .evenOdd, antialiased: antialiased))
 		} else if let gradient = SVGGradientPaint(paint, bounds: bounds, defs: document.defs),
 			gradient.draw(path, opacity: opacity, style: FillStyle(eoFill: fillRule == .evenOdd, antialiased: antialiased),
 				backdrop: backdrop, in: context) {
@@ -1621,7 +1660,7 @@ struct SVGCanvasRenderer {
 		}
 	}
 
-	private func gradientPoint(x: Double, y: Double, units: SVGGradientUnits, bounds: Rect) -> Point {
+	func gradientPoint(x: Double, y: Double, units: SVGGradientUnits, bounds: Rect) -> Point {
 		switch units {
 		case .userSpaceOnUse:
 			Point(x, y)
@@ -1664,11 +1703,10 @@ struct SVGCanvasRenderer {
 			.max()
 	}
 
-	private func patternID(from paint: SVGPaint) -> String? {
+	func paintServerID(from paint: SVGPaint) -> String? {
 		switch paint {
 		case .url(let id), .urlWithFallback(let id, _):
-			let referenceID = id.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-			return document.defs.patterns[referenceID] == nil ? nil : referenceID
+			return id.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
 		case .none, .color, .currentColor, .contextFill, .contextStroke:
 			return nil
 		}
@@ -1816,7 +1854,7 @@ private struct SVGRenderPathSegment {
 	var endDirection: Point
 }
 
-private extension CGRect {
+extension CGRect {
 	var modelRect: Rect { Rect(x: minX, y: minY, width: width, height: height) }
 }
 
@@ -1871,7 +1909,27 @@ extension SVGPaintAttributes {
 	}
 }
 
-private extension CGPath {
+extension SVGLinearGradientDef {
+	// Native shading agrees with SVG in this subset. In particular, a
+	// diagonal object-bounding-box gradient needs an inverse projection.
+	var supportsLiveShading: Bool {
+		supportsAxialGradient && stops.allSatisfy { $0.opacity == 1 && $0.color.alpha == 1 }
+	}
+
+	var supportsAxialGradient: Bool {
+		guard gradientTransform == .identity, spreadMethod == .pad,
+			colorInterpolation != .linearRGB, (x1 == x2) != (y1 == y2),
+			stops.count >= 2 else { return false }
+		var previous = -1.0
+		for stop in stops {
+			guard (0...1).contains(stop.offset), stop.offset > previous else { return false }
+			previous = stop.offset
+		}
+		return true
+	}
+}
+
+extension CGPath {
 	var svgBounds: Rect {
 		let bounds = boundingBoxOfPath
 		return Rect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height)

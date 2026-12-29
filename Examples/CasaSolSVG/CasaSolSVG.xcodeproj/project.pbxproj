@@ -1,0 +1,672 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		3613175807459969454557F4 /* TourClock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 116871847FD9D9640601AAF3 /* TourClock.swift */; };
+		5003214FC94DF6FBF883B28F /* CasaSol.svg in Resources */ = {isa = PBXBuildFile; fileRef = 4AEA1414B0E7BE462DCCF656 /* CasaSol.svg */; };
+		5384CE844E153A53A49D77D5 /* SwiftSVG in Frameworks */ = {isa = PBXBuildFile; productRef = 538F1F856A841AC4388751CC /* SwiftSVG */; };
+		6B39ECBEFED7A9C4B0E37372 /* CasaSolSVG.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16699C02DCB203AA1CD1232E /* CasaSolSVG.swift */; };
+		C45498348FD13F47A0D912D5 /* CasaSolControlsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A19BFBA74ED377601691B04F /* CasaSolControlsUITests.swift */; };
+		C8F621A5634F48EF95B0BE98 /* CasaSolControlsApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB1E92C615423A52E1D04C54 /* CasaSolControlsApp.swift */; };
+		D09B616AAA60A8A62D4FA95D /* SwiftSVG in Frameworks */ = {isa = PBXBuildFile; productRef = 67C061756258F12D8252DE05 /* SwiftSVG */; };
+		F5419920F44DCB11395D9DDF /* CasaSolSVGUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37F8862CC0A346E2BA7EA051 /* CasaSolSVGUITests.swift */; };
+		F631CF2136FD9FCDE078CBC6 /* CasaSol.svg in Resources */ = {isa = PBXBuildFile; fileRef = 4AEA1414B0E7BE462DCCF656 /* CasaSol.svg */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		1B52E48A44F8CEF737C3C008 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AB1370B8E9AE074A9201D43A /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = DB1D7DE81280C630109ADB9B;
+			remoteInfo = CasaSolControls;
+		};
+		4364D6989B83939F1B586890 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AB1370B8E9AE074A9201D43A /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 716957377B0C6A19522D8FFE;
+			remoteInfo = CasaSolSVG;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		116871847FD9D9640601AAF3 /* TourClock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TourClock.swift; sourceTree = "<group>"; };
+		16699C02DCB203AA1CD1232E /* CasaSolSVG.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CasaSolSVG.swift; sourceTree = "<group>"; };
+		37F8862CC0A346E2BA7EA051 /* CasaSolSVGUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CasaSolSVGUITests.swift; sourceTree = "<group>"; };
+		4A6112CAB84C2ED152405DDF /* CasaSolControls.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = CasaSolControls.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		4AEA1414B0E7BE462DCCF656 /* CasaSol.svg */ = {isa = PBXFileReference; path = CasaSol.svg; sourceTree = "<group>"; };
+		751C7FAD8E0E7EBE3662FC8D /* CasaSolSVGUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = CasaSolSVGUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		9B09CF8D288777EF3CE616F1 /* CasaSolSVG.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = CasaSolSVG.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A19BFBA74ED377601691B04F /* CasaSolControlsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CasaSolControlsUITests.swift; sourceTree = "<group>"; };
+		AA9C40EFC59CB5BFE9A8F78E /* swiftsvg */ = {isa = PBXFileReference; lastKnownFileType = folder; name = swiftsvg; path = ../..; sourceTree = SOURCE_ROOT; };
+		ACC91792B764363D080E6F31 /* CasaSolControlsUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = CasaSolControlsUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		CB1E92C615423A52E1D04C54 /* CasaSolControlsApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CasaSolControlsApp.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		00E82E32C2BC6D9DA40CA3D3 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5384CE844E153A53A49D77D5 /* SwiftSVG in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1D3FCC0AE84EC5DEB1F5E9CC /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D09B616AAA60A8A62D4FA95D /* SwiftSVG in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		0BF2A5041E9023F9F2B8CF7F /* CasaSolControlsUITests */ = {
+			isa = PBXGroup;
+			children = (
+				A19BFBA74ED377601691B04F /* CasaSolControlsUITests.swift */,
+			);
+			path = CasaSolControlsUITests;
+			sourceTree = "<group>";
+		};
+		30289DB8659C2AEEF64DFA0D /* CasaSolSVGUITests */ = {
+			isa = PBXGroup;
+			children = (
+				37F8862CC0A346E2BA7EA051 /* CasaSolSVGUITests.swift */,
+			);
+			path = CasaSolSVGUITests;
+			sourceTree = "<group>";
+		};
+		566F09724B0C0E7105308E45 = {
+			isa = PBXGroup;
+			children = (
+				F4EFC6D2F9F4EFA0664FC720 /* CasaSolControls */,
+				0BF2A5041E9023F9F2B8CF7F /* CasaSolControlsUITests */,
+				AD9856575D8492BCB62511C0 /* CasaSolSVG */,
+				30289DB8659C2AEEF64DFA0D /* CasaSolSVGUITests */,
+				C4CEEF79B439F198C06511C0 /* Packages */,
+				F9A485592DD2F8F1C22D83D8 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		AD9856575D8492BCB62511C0 /* CasaSolSVG */ = {
+			isa = PBXGroup;
+			children = (
+				4AEA1414B0E7BE462DCCF656 /* CasaSol.svg */,
+				16699C02DCB203AA1CD1232E /* CasaSolSVG.swift */,
+			);
+			path = CasaSolSVG;
+			sourceTree = "<group>";
+		};
+		C4CEEF79B439F198C06511C0 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				AA9C40EFC59CB5BFE9A8F78E /* swiftsvg */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		F4EFC6D2F9F4EFA0664FC720 /* CasaSolControls */ = {
+			isa = PBXGroup;
+			children = (
+				CB1E92C615423A52E1D04C54 /* CasaSolControlsApp.swift */,
+				116871847FD9D9640601AAF3 /* TourClock.swift */,
+			);
+			path = CasaSolControls;
+			sourceTree = "<group>";
+		};
+		F9A485592DD2F8F1C22D83D8 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				4A6112CAB84C2ED152405DDF /* CasaSolControls.app */,
+				ACC91792B764363D080E6F31 /* CasaSolControlsUITests.xctest */,
+				9B09CF8D288777EF3CE616F1 /* CasaSolSVG.app */,
+				751C7FAD8E0E7EBE3662FC8D /* CasaSolSVGUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		6790CFEDF4A29EFF125203D6 /* CasaSolSVGUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 258B858F3A180F56FBC06C84 /* Build configuration list for PBXNativeTarget "CasaSolSVGUITests" */;
+			buildPhases = (
+				868D460ED05D24402C6B253E /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				399A3CBA8C7585BB0F84942D /* PBXTargetDependency */,
+			);
+			name = CasaSolSVGUITests;
+			packageProductDependencies = (
+			);
+			productName = CasaSolSVGUITests;
+			productReference = 751C7FAD8E0E7EBE3662FC8D /* CasaSolSVGUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		716957377B0C6A19522D8FFE /* CasaSolSVG */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 2C39930D8CC3739AB9380839 /* Build configuration list for PBXNativeTarget "CasaSolSVG" */;
+			buildPhases = (
+				E8EE1A657335A3FD22A476F9 /* Sources */,
+				12198F9EBA0444F7C19BFAE9 /* Resources */,
+				1D3FCC0AE84EC5DEB1F5E9CC /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = CasaSolSVG;
+			packageProductDependencies = (
+				67C061756258F12D8252DE05 /* SwiftSVG */,
+			);
+			productName = CasaSolSVG;
+			productReference = 9B09CF8D288777EF3CE616F1 /* CasaSolSVG.app */;
+			productType = "com.apple.product-type.application";
+		};
+		DB1D7DE81280C630109ADB9B /* CasaSolControls */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 43A4B37A9D51E2384726D304 /* Build configuration list for PBXNativeTarget "CasaSolControls" */;
+			buildPhases = (
+				CCD90F455898E4AAB91F1C2A /* Sources */,
+				0850FDFD1000C742E1ED3B16 /* Resources */,
+				00E82E32C2BC6D9DA40CA3D3 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				F90417073EFD1D5559057941 /* PBXTargetDependency */,
+			);
+			name = CasaSolControls;
+			packageProductDependencies = (
+				538F1F856A841AC4388751CC /* SwiftSVG */,
+			);
+			productName = CasaSolControls;
+			productReference = 4A6112CAB84C2ED152405DDF /* CasaSolControls.app */;
+			productType = "com.apple.product-type.application";
+		};
+		E7C801CB37D1F70572B2780C /* CasaSolControlsUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B33A2A8D0CACB41F124BE672 /* Build configuration list for PBXNativeTarget "CasaSolControlsUITests" */;
+			buildPhases = (
+				36EBA6972C1FABF27641AC1B /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				F7FBA1E518C7459F8E7CCFF9 /* PBXTargetDependency */,
+			);
+			name = CasaSolControlsUITests;
+			packageProductDependencies = (
+			);
+			productName = CasaSolControlsUITests;
+			productReference = ACC91792B764363D080E6F31 /* CasaSolControlsUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		AB1370B8E9AE074A9201D43A /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1630;
+				TargetAttributes = {
+					6790CFEDF4A29EFF125203D6 = {
+						TestTargetID = 716957377B0C6A19522D8FFE;
+					};
+					E7C801CB37D1F70572B2780C = {
+						TestTargetID = DB1D7DE81280C630109ADB9B;
+					};
+				};
+			};
+			buildConfigurationList = 683F625B02F201EEF4737D13 /* Build configuration list for PBXProject "CasaSolSVG" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 566F09724B0C0E7105308E45;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				BEE91645FCF706B58ED79160 /* XCLocalSwiftPackageReference "../.." */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = F9A485592DD2F8F1C22D83D8 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				716957377B0C6A19522D8FFE /* CasaSolSVG */,
+				6790CFEDF4A29EFF125203D6 /* CasaSolSVGUITests */,
+				DB1D7DE81280C630109ADB9B /* CasaSolControls */,
+				E7C801CB37D1F70572B2780C /* CasaSolControlsUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		0850FDFD1000C742E1ED3B16 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5003214FC94DF6FBF883B28F /* CasaSol.svg in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		12198F9EBA0444F7C19BFAE9 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F631CF2136FD9FCDE078CBC6 /* CasaSol.svg in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		36EBA6972C1FABF27641AC1B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C45498348FD13F47A0D912D5 /* CasaSolControlsUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		868D460ED05D24402C6B253E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F5419920F44DCB11395D9DDF /* CasaSolSVGUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CCD90F455898E4AAB91F1C2A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C8F621A5634F48EF95B0BE98 /* CasaSolControlsApp.swift in Sources */,
+				3613175807459969454557F4 /* TourClock.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E8EE1A657335A3FD22A476F9 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6B39ECBEFED7A9C4B0E37372 /* CasaSolSVG.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		399A3CBA8C7585BB0F84942D /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 716957377B0C6A19522D8FFE /* CasaSolSVG */;
+			targetProxy = 4364D6989B83939F1B586890 /* PBXContainerItemProxy */;
+		};
+		F7FBA1E518C7459F8E7CCFF9 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = DB1D7DE81280C630109ADB9B /* CasaSolControls */;
+			targetProxy = 1B52E48A44F8CEF737C3C008 /* PBXContainerItemProxy */;
+		};
+		F90417073EFD1D5559057941 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			productRef = 63D05097ADAF169AC61154EC /* SwiftSVGControls */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		11684B21DA5956A181EF16AD /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_KEY_CFBundleDisplayName = "Casa Sol Controls";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_UIUserInterfaceStyle = Dark;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.swiftsvg.examples.CasaSolControls;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		1454DA2D6CBED20CA73A8D4B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_KEY_CFBundleDisplayName = "Casa Sol SVG";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_UIUserInterfaceStyle = Dark;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.swiftsvg.examples.CasaSolSVG;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		4F64242FFF548C531AC4C879 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.swiftsvg.examples.CasaSolControlsUITests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = CasaSolControls;
+			};
+			name = Release;
+		};
+		50839DDC56DCC3EFA5F78D35 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.swiftsvg.examples.CasaSolSVGUITests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = CasaSolSVG;
+			};
+			name = Debug;
+		};
+		5D0B47059FD9CCBD9BB98560 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.swiftsvg.examples.CasaSolSVGUITests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = CasaSolSVG;
+			};
+			name = Release;
+		};
+		61F53BABFC2294B2199B12CA /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		6C191B5DBE0DD57D27ADD290 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.swiftsvg.examples.CasaSolControlsUITests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = CasaSolControls;
+			};
+			name = Debug;
+		};
+		AEDDF9894122BA03F2091C5F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		FBDEC2262CE9DD1E6D0904E7 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_KEY_CFBundleDisplayName = "Casa Sol SVG";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_UIUserInterfaceStyle = Dark;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.swiftsvg.examples.CasaSolSVG;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		FF61E06BB8D0414BF06B2C1A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_KEY_CFBundleDisplayName = "Casa Sol Controls";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_UIUserInterfaceStyle = Dark;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.swiftsvg.examples.CasaSolControls;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		258B858F3A180F56FBC06C84 /* Build configuration list for PBXNativeTarget "CasaSolSVGUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				50839DDC56DCC3EFA5F78D35 /* Debug */,
+				5D0B47059FD9CCBD9BB98560 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		2C39930D8CC3739AB9380839 /* Build configuration list for PBXNativeTarget "CasaSolSVG" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FBDEC2262CE9DD1E6D0904E7 /* Debug */,
+				1454DA2D6CBED20CA73A8D4B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		43A4B37A9D51E2384726D304 /* Build configuration list for PBXNativeTarget "CasaSolControls" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FF61E06BB8D0414BF06B2C1A /* Debug */,
+				11684B21DA5956A181EF16AD /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		683F625B02F201EEF4737D13 /* Build configuration list for PBXProject "CasaSolSVG" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				61F53BABFC2294B2199B12CA /* Debug */,
+				AEDDF9894122BA03F2091C5F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		B33A2A8D0CACB41F124BE672 /* Build configuration list for PBXNativeTarget "CasaSolControlsUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6C191B5DBE0DD57D27ADD290 /* Debug */,
+				4F64242FFF548C531AC4C879 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		BEE91645FCF706B58ED79160 /* XCLocalSwiftPackageReference "../.." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../..;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		538F1F856A841AC4388751CC /* SwiftSVG */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SwiftSVG;
+		};
+		63D05097ADAF169AC61154EC /* SwiftSVGControls */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = "plugin:SwiftSVGControls";
+		};
+		67C061756258F12D8252DE05 /* SwiftSVG */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SwiftSVG;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = AB1370B8E9AE074A9201D43A /* Project object */;
+}

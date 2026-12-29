@@ -476,8 +476,10 @@ struct SVGInteractionBridge: UIViewRepresentable {
 	final class Surface: UIView {
 		private(set) var scene = SVGInteractionScene(viewport: .zero)
 		var input: ((SVGNativeInput) -> Void)?
-		private(set) var actions: [Action] = []
+		private(set) var actions: [Action?] = []
+		private var activate: ((SVGLinkRequest) -> Void)?
 		#if os(iOS)
+		private var keyboardTargets: [Action?] = []
 		private let pointer = Pointer()
 		#endif
 
@@ -486,104 +488,189 @@ struct SVGInteractionBridge: UIViewRepresentable {
 		override var preferredFocusEnvironments: [any UIFocusEnvironment] {
 			if let index = scene.nodes.indices.first(where: {
 				scene.nodes[$0].attributes["autofocus"] != nil && actions.indices.contains($0)
-					&& actions[$0].canBecomeFocused && !scene.nodes[$0].hidden
-			}) { return [actions[index]] }
+					&& actions[$0]?.canBecomeFocused == true && !scene.nodes[$0].hidden
+			}), let action = actions[index] { return [action] }
 			return super.preferredFocusEnvironments
 		}
 
+		private struct Position: Hashable {
+			let parent: Int?
+			let source: Int
+		}
+
+		// Compare source positions under matched parents. Paint indices move
+		// when siblings disappear, and IDs can be empty or repeated by <use>.
+		private func reconcile(_ next: SVGInteractionScene) {
+			let old = scene.nodes
+			if old.elementsEqual(next.nodes, by: {
+				$0.parent == $1.parent && $0.sourceIndex == $1.sourceIndex && $0.id == $1.id
+			}) { return }
+
+			var positions = [Position: Int]()
+			for (i, node) in old.enumerated() {
+				if let source = node.sourceIndex {
+					positions[Position(parent: node.parent, source: source)] = i
+				}
+			}
+			var matches = [Int?](repeating: nil, count: next.nodes.count)
+			var reused = [Action?](repeating: nil, count: next.nodes.count)
+			for (i, node) in next.nodes.enumerated() {
+				let parent = node.parent.flatMap { matches[$0] }
+				if node.parent != nil && parent == nil { continue }
+				let prior: Int
+				if let source = node.sourceIndex {
+					guard let j = positions[Position(parent: parent, source: source)] else { continue }
+					prior = j
+				} else {
+					// Without event listeners the tree elides plain groups.
+					guard old.indices.contains(i), old[i].sourceIndex == nil, old[i].parent == parent else { continue }
+					prior = i
+				}
+				guard old[prior].id == node.id else { continue }
+				matches[i] = prior
+				reused[i] = actions[prior]
+				actions[prior] = nil
+			}
+			for case let action? in actions { action.detach() }
+			actions = reused
+		}
+
 		func update(_ scene: SVGInteractionScene, activate: @escaping (SVGLinkRequest) -> Void) {
-			let previous = self.scene
+			reconcile(scene)
 			self.scene = scene
-			while actions.count > scene.nodes.count { actions.removeLast().detach() }
+			self.activate = activate
+			#if os(iOS)
+			keyboardTargets = Array(repeating: nil, count: scene.nodes.count)
+			#endif
+			// Relations and data tables address controls by scene index.
+			let needsTree = scene.nodes.contains {
+				$0.hasAccessibleRelations || ($0.attributes["role"] != nil && ["table", "grid", "treegrid"].contains($0.role))
+			}
+			var mounted = 0
 			for (i, node) in scene.nodes.enumerated() {
-				let request = scene.activationRequest(at: i)
-				// UIKit can retain the original touch target during a
-				// redraw. Revoke that target if its identity has changed.
-				if i == actions.count {
-					let action = Action.make(for: node)
-					actions.append(action)
-					addSubview(action)
-				} else if previous.nodes[i].id != node.id || previous.nodes[i].parent != node.parent ||
-						  previous.nodes[i].role != node.role ||
-						  actions[i].request != request {
-					actions[i].detach()
-					let replacement = Action.make(for: node)
-					actions[i] = replacement
-					insertSubview(replacement, at: i)
-				}
-				let action = actions[i]
-				action.frame = node.frame.isNull ? .zero : node.frame
-				action.isEnabled = !node.disabled
-				action.configureAccessibility(node, link: scene.link(at: i) != nil)
-				#if !os(tvOS)
-				if !node.eventKinds.isEmpty { action.observeTouchPhases() }
-				#endif
-				action.request = request
-				action.activate = activate
-				action.focusable = (node.tabIndex ?? -1) >= 0 && !action.frame.isEmpty
 				#if os(iOS)
-				action.acceptsKeys = !node.hidden && (node.attributes["tabindex"].flatMap(Int.init) ?? -1) >= 0
-					&& (node.eventKinds.contains(.keyDown) || node.eventKinds.contains(.keyUp))
-				// A focusable group receives keys when a painted child is
-				// tapped. Scene order puts ancestors before descendants.
-				action.keyboardTarget = action.canBecomeFirstResponder ? action :
-					(node.hidden || node.disabled ? nil : node.parent.flatMap { actions[$0].keyboardTarget })
-				#endif
-				action.clearUnavailableFocus()
-				action.includes = { [weak self] point in self?.scene.isInsideTarget(i, at: point) ?? false }
-				action.deliver = { [weak self] kind, point, key in
-					guard let self, let input else { return false }
-					let index: Int
-					if let point, kind == .click || kind == .doubleClick {
-						guard let target = scene.activationTarget(i, at: point) else { return false }
-						index = target
-					} else {
-						index = i
-					}
-					guard let event = scene.input(kind, at: index, location: point, key: key) else { return false }
-					input(event)
-					return true
+				if !node.hidden, !node.disabled, let parent = node.parent {
+					keyboardTargets[i] = keyboardTargets[parent]
 				}
+				#endif
+				if let action = actions[i], action.mountedRole != node.role || action.request != scene.activationRequest(at: i) {
+					// A retained touch must never activate a different destination.
+					action.detach()
+					actions[i] = nil
+				}
+				// Geometry, occlusion and bubbling remain in the full scene.
+				// Only pointer-only targets can wait for an actual hit.
+				if let action = actions[i] {
+					configure(action, at: i)
+				} else if needsTree || node.isAccessible || node.tabIndex != nil || node.link != nil || node.attributes["role"] != nil {
+					_ = mount(at: i, position: mounted)
+				} else {
+					continue
+				}
+				#if os(iOS)
+				keyboardTargets[i] = actions[i]?.keyboardTarget
+				#endif
+				mounted += 1
 			}
 			#if os(iOS)
 			pointer.update(on: self)
 			#endif
-			let hasRelations = scene.nodes.contains { $0.hasAccessibleRelations }
-			let tree = hasRelations || actions.contains(where: { $0 is Table }) ? SVGAccessibility(scene.nodes) : nil
-			for i in actions.indices {
-				if let tree, scene.nodes[i].hasAccessibleRelations {
-					actions[i].configureRelations(tree.items[i], actions: actions)
-				} else {
-					actions[i].clearRelations()
+			if needsTree {
+				let tree = SVGAccessibility(scene.nodes)
+				let controls = actions.compactMap { $0 }
+				for i in controls.indices {
+					if scene.nodes[i].hasAccessibleRelations {
+						controls[i].configureRelations(tree.items[i], actions: controls)
+					} else {
+						controls[i].clearRelations()
+					}
 				}
+				if controls.contains(where: { $0 is Table }) || tree.items.contains(where: { !$0.owned.isEmpty }) {
+					configureContainers(tree: tree, nodes: scene.nodes, actions: controls)
+					return
+				}
+			} else {
+				for case let action? in actions { action.clearRelations() }
 			}
-			if let tree, actions.contains(where: { $0 is Table }) || tree.items.contains(where: { !$0.owned.isEmpty }) {
-				configureContainers(tree: tree, nodes: scene.nodes, actions: actions)
-			} else if accessibilityElements != nil {
-				accessibilityElements = nil
+			if accessibilityElements != nil { accessibilityElements = nil }
+		}
+
+		private func mount(at i: Int, position: Int) -> Action {
+			let action = Action.make(for: scene.nodes[i])
+			actions[i] = action
+			configure(action, at: i)
+			insertSubview(action, at: position)
+			return action
+		}
+
+		// Surface resolves hits directly from the scene, without traversing
+		// subviews. Repeated hit tests, dragging and hover share one control.
+		func action(at i: Int) -> Action {
+			if let action = actions[i] { return action }
+			let position = actions[..<i].reduce(0) { $0 + ($1 == nil ? 0 : 1) }
+			return mount(at: i, position: position)
+		}
+
+		private func configure(_ action: Action, at i: Int) {
+			let scene = self.scene
+			let node = scene.nodes[i]
+			action.mountedRole = node.role
+			action.frame = node.frame.isNull ? .zero : node.frame
+			action.isEnabled = !node.disabled
+			action.configureAccessibility(node, link: scene.link(at: i) != nil)
+			#if !os(tvOS)
+			if !node.eventKinds.isEmpty { action.observeTouchPhases() }
+			#endif
+			action.request = scene.activationRequest(at: i)
+			action.activate = activate
+			action.focusable = (node.tabIndex ?? -1) >= 0 && !action.frame.isEmpty
+			#if os(iOS)
+			action.acceptsKeys = !node.hidden && (node.attributes["tabindex"].flatMap(Int.init) ?? -1) >= 0
+				&& (node.eventKinds.contains(.keyDown) || node.eventKinds.contains(.keyUp))
+			// A focusable group receives keys when a painted child is
+			// tapped. Scene order puts ancestors before descendants.
+			action.keyboardTarget = action.canBecomeFirstResponder ? action :
+				(node.hidden || node.disabled ? nil : node.parent.flatMap { keyboardTargets[$0] })
+			#endif
+			action.clearUnavailableFocus()
+			action.includes = { [weak self] point in self?.scene.isInsideTarget(i, at: point) ?? false }
+			action.deliver = { [weak self] kind, point, key in
+				guard let self, let input else { return false }
+				let index: Int
+				if let point, kind == .click || kind == .doubleClick {
+					guard let target = scene.activationTarget(i, at: point) else { return false }
+					index = target
+				} else {
+					index = i
+				}
+				guard let event = scene.input(kind, at: index, location: point, key: key) else { return false }
+				input(event)
+				return true
 			}
 		}
 
 		override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
 			guard isUserInteractionEnabled, !isHidden, alpha > 0.01,
-				  let i = scene.index(at: point), actions[i].isEnabled else { return nil }
+				  let i = scene.index(at: point), !scene.nodes[i].disabled else { return nil }
 			let node = scene.nodes[i]
 			#if os(iOS)
-			if event?.type == .hover && node.attributes["cursor"] != nil { return actions[i] }
+			if event?.type == .hover && node.attributes["cursor"] != nil { return action(at: i) }
 			if event?.type == .scroll {
 				guard node.eventKinds.contains(.wheel) else { return nil }
-				pointer.hitWheel(actions[i], at: point)
-				return actions[i]
+				let target = action(at: i)
+				pointer.hitWheel(target, at: point)
+				return target
 			}
 			#endif
-			guard actions[i].request != nil || node.eventKinds.contains(where: { $0 != .wheel }) else { return nil }
-			return actions[i]
+			guard scene.activationRequest(at: i) != nil || node.eventKinds.contains(where: { $0 != .wheel }) else { return nil }
+			return action(at: i)
 		}
 	}
 
 	class Action: UIControl, @preconcurrency AXCustomContentProvider {
 		var accessibilityCustomContent: [AXCustomContent]! = []
 		var related = [String: [UIAccessibilityCustomRotorItemResult]]()
+		var mountedRole = ""
 		var request: SVGLinkRequest?
 		var activate: ((SVGLinkRequest) -> Void)?
 		var includes: ((CGPoint) -> Bool)?

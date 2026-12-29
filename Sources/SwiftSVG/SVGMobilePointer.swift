@@ -69,8 +69,8 @@ extension SVGInteractionBridge {
 			let point = gesture.location(in: surface)
 			var next: Action?
 			if gesture.state == .began || gesture.state == .changed,
-			   let i = surface.scene.index(at: point), surface.actions[i].isEnabled {
-				next = surface.actions[i]
+			   let i = surface.scene.index(at: point), !surface.scene.nodes[i].disabled {
+				next = surface.action(at: i)
 			}
 			if hovered !== next {
 				_ = hovered?.send(.pointerLeave, point.x.isFinite && point.y.isFinite ? point : nil)
@@ -97,7 +97,7 @@ extension SVGInteractionBridge {
 			let distance = gesture.translation(in: surface)
 			gesture.setTranslation(.zero, in: surface)
 			guard distance != .zero, distance.x.isFinite, distance.y.isFinite,
-				  let index = surface.scene.index(at: wheelLocation), surface.actions[index] === wheelTarget,
+				  let wheelTarget, let index = surface.scene.index(at: wheelLocation), surface.actions[index] === wheelTarget,
 				  let event = surface.scene.input(.wheel, at: index, location: wheelLocation,
 					delta: CGSize(width: distance.x, height: distance.y)) else { return }
 			surface.input?(event)
@@ -106,7 +106,7 @@ extension SVGInteractionBridge {
 		func pointerInteraction(_ interaction: UIPointerInteraction, regionFor request: UIPointerRegionRequest,
 								defaultRegion: UIPointerRegion) -> UIPointerRegion? {
 			guard let surface, interaction === style,
-				  let i = surface.scene.index(at: request.location), surface.actions[i].isEnabled,
+				  let i = surface.scene.index(at: request.location), !surface.scene.nodes[i].disabled,
 				  cursor(at: i, in: surface) != nil else { return nil }
 			// A region covering the whole bounding box would also cover
 			// holes, clipped areas and graphics painted over the target.
@@ -118,7 +118,7 @@ extension SVGInteractionBridge {
 		func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
 			guard let surface, interaction === style, let i = region.identifier as? Int,
 				  surface.scene.index(at: CGPoint(x: region.rect.midX, y: region.rect.midY)) == i,
-				  surface.actions[i].isEnabled else { return nil }
+				  !surface.scene.nodes[i].disabled else { return nil }
 			switch cursor(at: i, in: surface) {
 			case "pointer": return UIPointerStyle(shape: .path(Self.hand()))
 			case "text": return UIPointerStyle(shape: .verticalBeam(length: 18))
@@ -131,7 +131,7 @@ extension SVGInteractionBridge {
 			case "pointer": "pointer"
 			case "text": "text"
 			case "default": nil
-			default: surface.actions[index].request == nil ? nil : "pointer"
+			default: surface.scene.activationRequest(at: index) == nil ? nil : "pointer"
 			}
 		}
 

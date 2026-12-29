@@ -11,21 +11,26 @@ public enum SVGPathDataParser {
 	}
 
 	fileprivate enum Purpose {
-		case model, paint, markers
+		case model, paint, markers, morph
 	}
 
 	fileprivate static func build(_ data: String, for purpose: Purpose) -> PathCommandBuilder {
 		var builder = PathCommandBuilder()
-		let tokens = tokenize(data)
+		let strict = purpose == .morph
+		let tokens = tokenize(data, strict: strict)
 		var index = 0
 		var current = Point.zero
 		var lastCubicControlPoint: Point?
 		var lastQuadraticControlPoint: Point?
 		var lastCommand: Character = " "
 		var subpathStart = Point.zero
+		var missingCoordinate = false
 
 		func nextNumber() -> Double? {
-			guard index < tokens.count, case .number(let value) = tokens[index] else { return nil }
+			guard index < tokens.count, case .number(let value) = tokens[index] else {
+				missingCoordinate = true
+				return nil
+			}
 			index += 1
 			return value
 		}
@@ -47,6 +52,7 @@ public enum SVGPathDataParser {
 		while index < tokens.count {
 			let previousIndex = index
 			if case .invalid = tokens[index] {
+				if strict { return .init() }
 				break
 			}
 
@@ -61,6 +67,12 @@ public enum SVGPathDataParser {
 
 			let isRelative = command.isLowercase
 			let absoluteCommand = Character(String(command).uppercased())
+			// Static paths recover a drawable prefix. Morphs must consume
+			// exactly one complete contour, including a final close if present.
+			if strict {
+				guard builder.commands.isEmpty ? absoluteCommand == "M" : "LHVZ".contains(absoluteCommand),
+					  absoluteCommand != "Z" || index == tokens.count else { return .init() }
+			}
 
 			switch absoluteCommand {
 			case "M":
@@ -172,7 +184,7 @@ public enum SVGPathDataParser {
 			lastCommand = command
 		}
 
-		return builder
+		return strict && missingCoordinate ? .init() : builder
 	}
 
 	public static func serialize(_ path: Path, precision: Int = 3) -> String {
@@ -410,13 +422,21 @@ public enum SVGPathDataParser {
 		case invalid
 	}
 
-	private static func tokenize(_ data: String) -> [Token] {
+	private static func tokenize(_ data: String, strict: Bool) -> [Token] {
 		var tokens: [Token] = []
 		let characters = Array(data)
 		var index = 0
 
 		while index < characters.count {
 			let character = characters[index]
+
+			if character == "," && strict {
+				guard case .number = tokens.last else { return [.invalid] }
+				index += 1
+				while index < characters.count && characters[index].isWhitespace { index += 1 }
+				guard index < characters.count, "+-.0123456789".contains(characters[index]) else { return [.invalid] }
+				continue
+			}
 
 			if character.isWhitespace || character == "," {
 				index += 1
@@ -483,6 +503,38 @@ public enum SVGPathDataParser {
 	}
 }
 
+/// Validated once when the animation is constructed, before any frame is sampled.
+struct SVGPathMorph: Equatable, Sendable {
+	let frames: [[Point]]
+	let closed: Bool
+
+	init?(_ control: SVGAnimationValueControlData) {
+		guard let values = control.values, values.count >= 2,
+			  control.calcMode == nil || control.calcMode == .linear || control.calcMode == .spline else { return nil }
+		var frames = [[Point]]()
+		var closed: Bool?
+		for value in values {
+			let commands = SVGPathDataParser.build(value, for: .morph).commands
+			let closes = commands.last == .close
+			guard closed == nil || closed == closes else { return nil }
+			closed = closes
+			var vertices = [Point]()
+			for command in commands.dropLast(closes ? 1 : 0) {
+				switch command {
+				case .move(let p), .line(let p):
+					guard p.x.isFinite, p.y.isFinite else { return nil }
+					vertices.append(p)
+				default: return nil
+				}
+			}
+			guard vertices.count >= 2, frames.isEmpty || frames[0].count == vertices.count else { return nil }
+			frames.append(vertices)
+		}
+		self.frames = frames
+		self.closed = closed == true
+	}
+}
+
 public extension Path {
 	init(svgPathData: String) {
 		self = SVGPathDataParser.parse(svgPathData)
@@ -497,14 +549,14 @@ extension SVGPathData {
 	/// Keep the SVG endpoint parametrization long enough to construct
 	/// exact rational quadratics. Public editable paths remain cubics.
 	var devicePath: SVGDevicePath? {
-		guard d.contains("A") || d.contains("a") else { return nil }
+		guard sampledPath == nil, d.contains("A") || d.contains("a") else { return nil }
 		let path = SVGPathDataParser.build(d, for: .paint)
 		return SVGDevicePath(commands: path.commands, weights: path.weights)
 	}
 
 	/// Only for marker directions. Painting keeps every arc subdivision.
 	var arcMarkerPath: Path? {
-		guard attributes.markerStart != .none || attributes.markerMid != .none || attributes.markerEnd != .none,
+		guard sampledPath == nil, attributes.markerStart != .none || attributes.markerMid != .none || attributes.markerEnd != .none,
 			d.contains("A") || d.contains("a") else { return nil }
 		return Path(commands: SVGPathDataParser.build(d, for: .markers).commands)
 	}
@@ -512,7 +564,7 @@ extension SVGPathData {
 
 public extension SVGPathData {
 	var path: Path {
-		SVGPathDataParser.parse(d)
+		sampledPath ?? SVGPathDataParser.parse(d)
 	}
 
 	init(id: String, path: Path, attributes: SVGPaintAttributes = .defaults, precision: Int = 3) {

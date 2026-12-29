@@ -6,7 +6,15 @@ The package has no third-party dependencies. XML parsing uses Foundation's `XMLP
 
 ## Try the iPhone example
 
-Open [Casa Sol](Examples/CasaSol) in Xcode and run it on an iPhone simulator. Tap **Home**, tap the villa, then select a room to change its SVG fill. [Watch the 22-second recording](Examples/CasaSol/Media/CasaSol.mp4).
+In [Casa Sol](Examples/CasaSolSVG), the Home icon morphs into a villa and then an interactive floor plan. One [SVG file](Examples/CasaSolSVG/CasaSolSVG/CasaSol.svg) contains the artwork, animations and room interactions.
+
+Run **CasaSolControls** in [Xcode](Examples/CasaSolSVG/CasaSolSVG.xcodeproj). Tap **Home**, then open the sliders on the finished plan. Scrub back to the icon and change its stroke or window color with [generated Swift controls](#typed-controls-for-animated-svgs).
+
+[Watch the 12-second iOS Simulator recording](Examples/CasaSolSVG/Media/CasaSol.mp4)
+
+[<img src="Examples/CasaSolSVG/Media/CasaSol.png" width="600" alt="The Home icon, the villa and the interactive floor plan with controls open">](Examples/CasaSolSVG/Media/CasaSol.mp4)
+
+The [original Casa Sol](Examples/CasaSol) shows how to coordinate separate SVG files in SwiftUI. [Watch the original recording](Examples/CasaSol/Media/CasaSol.mp4).
 
 ## Status
 
@@ -972,7 +980,7 @@ Add `swiftsvg` to a Swift Package:
 
 ```swift
 dependencies: [
-	.package(url: "https://github.com/eliseyOzerov/swiftsvg.git", branch: "main"),
+	.package(url: "https://github.com/eliseyOzerov/svg-swift.git", branch: "main"),
 ]
 ```
 
@@ -982,7 +990,7 @@ Then add the product to your target:
 .target(
 	name: "YourTarget",
 	dependencies: [
-		.product(name: "SwiftSVG", package: "swiftsvg"),
+		.product(name: "SwiftSVG", package: "svg-swift"),
 	]
 )
 ```
@@ -1114,6 +1122,38 @@ let muted = document.mapElements { element in
 ```
 
 This is the intended control surface for stateful SwiftUI usage: keep the source SVG as a parsed document, derive edited copies from app state, then render the copy with `SVG`.
+
+### Typed controls for animated SVGs
+
+To keep animation time and past taps during edits, mount one stable document and pass separate paint overrides. The optional `SwiftSVGControls` build plugin generates a controls type for each SVG file in your target. In Xcode, include the individual file in Copy Bundle Resources and add the plugin under Build Phases → Run Build Tool Plug-ins. For a SwiftPM target, use:
+
+```swift
+.target(
+	name: "YourTarget",
+	dependencies: [.product(name: "SwiftSVG", package: "svg-swift")],
+	resources: [.copy("CasaSol.svg")],
+	plugins: [.plugin(name: "SwiftSVGControls", package: "svg-swift")]
+)
+```
+
+`CasaSol.svg` generates `CasaSolControls`. Store the controls in SwiftUI state. Update them from button or slider handlers:
+
+```swift
+@State private var casa = CasaSolControls()
+
+func customize() {
+	casa.outline.strokeWidth = 4
+	casa.iconPane.fill = .color(.red)
+}
+
+func render(_ document: SVGDocument, at elapsed: Double) -> some View {
+	var options = SVGRenderOptions(animationTime: elapsed, renderingMode: .original)
+	options.paintOverrides = casa.overrides
+	return SVG(document, options: options)
+}
+```
+
+Set a property to `nil` to reveal its current animated value. Shapes and text support paint edits. Other named elements can match events, such as `casa.home.matches(event)`. IDs become Swift members (`roof-outline` → `roofOutline`). Use IDs containing ASCII letters or digits without whitespace. A duplicate ID, reserved `overrides` member, or naming collision fails the build. Rebuilding after an ID changes updates the accessors.
 
 ## Paths
 

@@ -84,10 +84,16 @@ struct SVGGlyphRaster {
 		guard !run.glyphs.isEmpty || !run.decorations.isEmpty else { return true }
 		let scale = context.environment.displayScale
 		let device = context.transform.concatenating(.init(scaleX: scale, y: scale))
+		return surface(run, device: device, scale: scale, color: color, opacity: opacity, includeStroke: includeStroke)?
+			.draw(in: context, opacity: run.opacity) ?? false
+	}
+
+	static func surface(_ run: SVGTextLayout.Run, device: CGAffineTransform, scale: CGFloat,
+						color: Color, opacity: Double, includeStroke: Bool) -> SVGRasterSurface? {
 		guard let glyphs = Self(run, device: device, includeStroke: includeStroke),
 			let canvas = SVGRasterSurface(region: glyphs.bounds, scale: scale, transform: .identity),
-			glyphs.paint(on: canvas, color: color, opacity: opacity) else { return false }
-		return canvas.draw(in: context, opacity: run.opacity)
+			glyphs.paint(on: canvas, color: color, opacity: opacity) else { return nil }
+		return canvas
 	}
 
 	func paint(on canvas: SVGRasterSurface, color: Color, opacity: Double, viewport: CGRect? = nil) -> Bool {

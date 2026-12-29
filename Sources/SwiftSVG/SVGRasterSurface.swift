@@ -75,11 +75,7 @@ struct SVGRasterSurface {
 			case .stroke where stroke.alpha > 0 && attributes.strokeWidth > 0:
 				raster.setStrokeColor(CGColor(srgbRed: stroke.red, green: stroke.green, blue: stroke.blue,
 					alpha: stroke.alpha * attributes.strokeOpacity))
-				raster.setLineWidth(attributes.strokeWidth)
-				raster.setLineCap(attributes.strokeLineCap.cgLineCap)
-				raster.setLineJoin(attributes.strokeLineJoin.cgLineJoin)
-				raster.setMiterLimit(attributes.strokeMiterLimit)
-				raster.setLineDash(phase: attributes.strokeDashOffset, lengths: attributes.strokeDashArray.map { CGFloat($0) })
+				attributes.applyStrokeStyle(to: raster)
 				raster.addPath(path)
 				raster.strokePath()
 			default:
@@ -157,5 +153,15 @@ struct SVGRasterSurface {
 				}
 			}
 		}
+	}
+}
+
+extension SVGPaintAttributes {
+	func applyStrokeStyle(to context: CGContext) {
+		context.setLineWidth(strokeWidth)
+		context.setLineCap(strokeLineCap.cgLineCap)
+		context.setLineJoin(strokeLineJoin.cgLineJoin)
+		context.setMiterLimit(strokeMiterLimit)
+		context.setLineDash(phase: strokeDashOffset, lengths: strokeDashArray.map { CGFloat($0) })
 	}
 }

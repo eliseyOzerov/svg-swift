@@ -91,6 +91,77 @@ struct SVGUIKitInteractionTests {
 		override var type: UIEvent.EventType { .scroll }
 	}
 
+	@Test func largePaintTreeMountsOnlyNativeSemanticsAndActualPointerHits() throws {
+		let surface = SVGInteractionBridge.Surface(frame: box)
+		let shapes = String(repeating: #"<rect width="100" height="100"/>"#, count: 1_000)
+		let drawing = try document("""
+			<g id="keyboard" tabindex="0" role="button" aria-label="Select">
+			  <g id="layer">\(shapes)<rect id="paint" width="100" height="100"/></g>
+			  <rect id="transparent" width="100" height="100" pointer-events="none"/>
+			</g>
+			<rect id="label" role="img" aria-label="Label" width="1" height="1"/>
+			""")
+		let renderer = SVGCanvasRenderer(document: drawing, size: box.size, options: .init(), animationTime: nil)
+		var interests = SVGEventInterests()
+		interests.insert(.click, id: nil)
+		interests.insert(.keyDown, id: "keyboard")
+		let scene = renderer.interactionScene(interests: interests)
+		var events = [SVGNativeInput]()
+		surface.input = { events.append($0) }
+		surface.update(scene) { _ in Issue.record("Unexpected URL") }
+		#expect(scene.nodes.count == 1_005)
+		#expect(surface.subviews.compactMap(\.accessibilityIdentifier) == ["keyboard", "label"])
+		let center = CGPoint(x: 50, y: 50)
+		let paint = try #require(surface.hitTest(center, with: nil) as? SVGInteractionBridge.Action)
+		#expect(paint.accessibilityIdentifier == "paint")
+		#expect(paint.keyboardTarget?.accessibilityIdentifier == "keyboard")
+		#expect(surface.hitTest(center, with: nil) === paint)
+		#expect(surface.subviews.compactMap(\.accessibilityIdentifier) == ["keyboard", "paint", "label"])
+		paint.sendActions(for: event)
+		#expect(events.map(\.targetID) == ["paint"])
+		#expect(events.first?.ancestorIDs == ["layer", "keyboard"])
+		surface.update(scene.respectingHost(isEnabled: false)) { _ in Issue.record("Disabled") }
+		#expect(surface.hitTest(center, with: nil) == nil)
+		paint.sendActions(for: event)
+		#expect(events.count == 1)
+	}
+
+	@Test func shiftingPaintOrderKeepsActiveInstanceAndRevokesRemovedDuplicate() throws {
+		let surface = SVGInteractionBridge.Surface(frame: box)
+		var events = [SVGNativeInput]()
+		surface.input = { events.append($0) }
+		@MainActor func draw(_ display: String) throws {
+			let drawing = try document("""
+				<defs><g id="glyph"><rect width="40" height="100"/></g></defs>
+				<use id="left" href="#glyph" display="\(display)"/>
+				<use id="right" href="#glyph" x="60" role="button" tabindex="0" aria-label="Right"/>
+				""")
+			let renderer = SVGCanvasRenderer(document: drawing, size: box.size, options: .init(), animationTime: nil)
+			var interests = SVGEventInterests()
+			for kind in [SVGEvent.Kind.pointerDown, .dragStart, .drag, .dragEnd, .click] { interests.insert(kind, id: nil) }
+			surface.update(renderer.interactionScene(interests: interests)) { _ in Issue.record("Unexpected URL") }
+		}
+		try draw("inline")
+		let left = try #require(surface.hitTest(CGPoint(x: 20, y: 50), with: nil) as? UIControl)
+		let point = CGPoint(x: 80, y: 50)
+		let right = try #require(surface.hitTest(point, with: nil) as? UIControl)
+		let button = try #require(surface.subviews.first { $0.accessibilityIdentifier == "right" })
+		right.sendActions(for: .touchDown)
+		right.sendActions(for: .touchDragInside)
+		try draw("none")
+		#expect(left.superview == nil)
+		left.sendActions(for: event)
+		#expect(surface.hitTest(point, with: nil) === right)
+		#expect(button.superview === surface)
+		right.sendActions(for: .touchDragInside)
+		right.sendActions(for: event)
+		#expect(events.map(\.kind) == [.pointerDown, .dragStart, .drag, .drag, .dragEnd, .click])
+		#expect(events.allSatisfy { $0.ancestorIDs == ["glyph", "right"] })
+		try draw("inline")
+		#expect(surface.hitTest(point, with: nil) === right)
+		#expect(surface.hitTest(CGPoint(x: 20, y: 50), with: nil) !== left)
+	}
+
 	@Test func onlyAnExplicitKeyboardTargetCanBecomeFirstResponder() throws {
 		let surface = SVGInteractionBridge.Surface(frame: box)
 		let ctr = CGPoint(x: 50, y: 50)

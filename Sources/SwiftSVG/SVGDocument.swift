@@ -223,6 +223,7 @@ public struct SVGAnimationTimingData: Equatable, Sendable {
 
 /// Data for an SVG `<animate>` element that changes one attribute or property over time.
 public struct SVGAnimateData: Equatable, Sendable {
+	let pathMorph: SVGPathMorph?
 	public let id: String
 	public let target: SVGAnimationTarget?
 	public let attributeName: String?
@@ -239,6 +240,7 @@ public struct SVGAnimateData: Equatable, Sendable {
 		self.id = id
 		self.target = target
 		self.attributeName = attributeName
+		pathMorph = attributeName == "d" ? SVGPathMorph(valueControl) : nil
 		self.fromValue = fromValue
 		self.toValue = toValue
 		self.byValue = byValue
@@ -626,14 +628,18 @@ public indirect enum SVGElement: Equatable, Sendable {
 /// Data for an SVG `<path>` element.
 public struct SVGPathData: Equatable, Sendable {
 	public let id: String
-	public let d: String
-	public let attributes: SVGPaintAttributes
+	private let sourceD: String
+	// Animation retains native commands for paint and hit testing. Only
+	// callers asking for the sampled text pay for serialization.
+	var sampledPath: Path?
+	public var d: String { sampledPath?.svgPathData(precision: 15) ?? sourceD }
+	public internal(set) var attributes: SVGPaintAttributes
 	public let language: String?
 	public let unknownAttributes: [String: String]
 
 	public init(id: String, d: String, attributes: SVGPaintAttributes, language: String? = nil, unknownAttributes: [String: String] = [:]) {
 		self.id = id
-		self.d = d
+		sourceD = d
 		self.attributes = attributes
 		self.language = language
 		self.unknownAttributes = unknownAttributes

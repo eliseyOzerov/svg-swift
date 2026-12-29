@@ -186,8 +186,9 @@ private extension SVGElement {
 
 	func withAttributes(_ attributes: SVGPaintAttributes) -> SVGElement {
 		switch self {
-		case .path(let data):
-			return .path(SVGPathData(id: data.id, d: data.d, attributes: attributes, language: data.language, unknownAttributes: data.unknownAttributes))
+		case .path(var data):
+			data.attributes = attributes
+			return .path(data)
 		case .rect(let data):
 			return .rect(SVGRectData(id: data.id, x: data.x, y: data.y, width: data.width, height: data.height, rx: data.rx, ry: data.ry, attributes: attributes, rxIsAuto: data.rxIsAuto, ryIsAuto: data.ryIsAuto, language: data.language, unknownAttributes: data.unknownAttributes))
 		case .circle(let data):

@@ -8,11 +8,14 @@ struct SVGAnimationTimeline {
 	}
 
 	private var time: TimeInterval
+	private let paintOverrides: SVGPaintOverrides
 	private var effectsByTargetID: [String: [Active]] = [:]
 
-	init(document: SVGDocument, time: TimeInterval, plan: SVGAnimationPlan? = nil) {
-		self.time = max(0, time)
-		guard !document.animations.isEmpty else { return }
+	init(document: SVGDocument, time: TimeInterval?, plan: SVGAnimationPlan? = nil,
+		 paintOverrides: SVGPaintOverrides = .init()) {
+		self.time = max(0, time ?? 0)
+		self.paintOverrides = paintOverrides
+		guard time != nil, !document.animations.isEmpty else { return }
 		let schedule = plan ?? SVGAnimationPlan(document)
 		for (index, animation) in document.animations.enumerated() {
 			let target = schedule.tracks[index].targetID
@@ -23,6 +26,11 @@ struct SVGAnimationTimeline {
 	}
 
 	func applying(to element: SVGElement) -> SVGElement {
+		let sampled = sample(element)
+		return paintOverrides.isEmpty ? sampled : paintOverrides.applying(to: sampled)
+	}
+
+	private func sample(_ element: SVGElement) -> SVGElement {
 		guard let effects = effectsByTargetID[element.animationTargetID], !effects.isEmpty else { return element }
 		return effects.reduce(element) { partial, active in
 			active.effect.applying(to: partial, time: time, window: active.window)
@@ -60,6 +68,11 @@ private enum SVGAnimationEffect {
 		switch self {
 		case .animate(let data):
 			guard let attributeName = data.attributeName else { return element }
+			if attributeName == "d" {
+				guard case .path(var path) = element, let morph = data.pathMorph else { return element }
+				path.sampledPath = morph.sample(progress: interval.progress, control: data.valueControl)
+				return .path(path)
+			}
 			let current = element.animationAttributeValue(named: attributeName)
 			guard var sample = SVGAnimationSampler.sample(data, currentValue: current, progress: interval.progress) else { return element }
 			if case .number(let value) = sample {
@@ -304,6 +317,22 @@ private struct SVGAnimationAttributeValue {
 	var paint: SVGPaint?
 }
 
+private extension SVGPathMorph {
+	func sample(progress: Double, control: SVGAnimationValueControlData) -> Path {
+		let segment = SVGAnimationSegment(progress: progress, valueCount: frames.count, valueControl: control)
+		let start = frames[segment.lowerIndex], end = frames[segment.upperIndex]
+		let t = max(0, min(1, segment.localProgress))
+		var commands = [PathCommand]()
+		commands.reserveCapacity(start.count + (closed ? 1 : 0))
+		for i in start.indices {
+			let p = start[i] * (1 - t) + end[i] * t
+			commands.append(i == 0 ? .move(to: p) : .line(to: p))
+		}
+		if closed { commands.append(.close) }
+		return Path(commands: commands)
+	}
+}
+
 /// A normalized interpolation segment between two animation values.
 private struct SVGAnimationSegment {
 	var lowerIndex: Int
@@ -340,7 +369,9 @@ private struct SVGAnimationSegment {
 	}
 
 	private static func easedProgress(_ progress: Double, segmentIndex: Int, valueControl: SVGAnimationValueControlData) -> Double {
-		guard valueControl.calcMode == .spline, let splines = valueControl.keySplines.validValues, splines.indices.contains(segmentIndex) else {
+		// Avoid a residual offset at a shared vertex when two splines meet.
+		guard progress > 0, progress < 1, valueControl.calcMode == .spline,
+			  let splines = valueControl.keySplines.validValues, splines.indices.contains(segmentIndex) else {
 			return max(0, min(1, progress))
 		}
 		return SVGAnimationMath.cubicBezierY(forX: max(0, min(1, progress)), spline: splines[segmentIndex])
@@ -608,8 +639,9 @@ private extension SVGElement {
 
 	private func settingAnimationPaintAttributes(_ attributes: SVGPaintAttributes) -> SVGElement {
 		switch self {
-		case .path(let data):
-			return .path(SVGPathData(id: data.id, d: data.d, attributes: attributes, language: data.language, unknownAttributes: data.unknownAttributes))
+		case .path(var data):
+			data.attributes = attributes
+			return .path(data)
 		case .rect(let data):
 			return .rect(SVGRectData(id: data.id, x: data.x, y: data.y, width: data.width, height: data.height, rx: data.rx, ry: data.ry, attributes: attributes, rxIsAuto: data.rxIsAuto, ryIsAuto: data.ryIsAuto, language: data.language, unknownAttributes: data.unknownAttributes))
 		case .circle(let data):
