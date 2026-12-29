@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g id="home">
+    <circle id="disc" cx="32" cy="32" r="30" fill="#24374a"/>
+    <path id="outline" d="M17 33L32 19L47 33V43L45 45H36V36H28V45H19L17 43Z" stroke="#c3d1db" fill="none" stroke-width="2.1" stroke-linejoin="round"/>
+    <circle id="window" cx="32" cy="30" r="2" fill="#51e3d4" opacity="0"/>
+  </g>
+</svg>

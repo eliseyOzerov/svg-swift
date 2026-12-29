@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="402" height="874" viewBox="0 0 402 874">
+<defs>
+<linearGradient id="sun" x1="0%" y1="0%" x2="0%" y2="100%">
+<stop offset="0%" stop-color="#fffce1"/>
+<stop offset="100%" stop-color="#ffe196"/>
+</linearGradient>
+</defs>
+<g opacity="0.1">
+<ellipse cx="305" cy="161" rx="97" ry="97" fill="#fff3d6"/>
+</g>
+<g opacity="0.2">
+<ellipse cx="305" cy="161" rx="74" ry="74" fill="#fff3d6"/>
+</g>
+<ellipse cx="305" cy="161" rx="54" ry="54" fill="url(#sun)"/>
+</svg>

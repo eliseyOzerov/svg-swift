@@ -4,6 +4,10 @@ Swift Vector Graphics. `swiftsvg` is an independent Swift package for parsing SV
 
 The package has no third-party dependencies. XML parsing uses Foundation's `XMLParser`, with `FoundationXML` imported on platforms where that module is split out.
 
+## Try the iPhone example
+
+Open [Casa Sol](Examples/CasaSol) in Xcode and run it on an iPhone simulator. Tap **Home**, tap the villa, then select a room to change its SVG fill. [Watch the 22-second recording](Examples/CasaSol/Media/CasaSol.mp4).
+
 ## Status
 
 The parser is built around the SVG 2 specification and is tracked by a test-gated checklist in [TODO.md](TODO.md). A checklist item is checked only when there is a focused test for that feature.

@@ -1,0 +1,46 @@
+name: CasaSol
+options:
+  deploymentTarget:
+    iOS: "18.0"
+  xcodeVersion: "16.3"
+  createIntermediateGroups: true
+packages:
+  SwiftSVG:
+    path: ../..
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    GENERATE_INFOPLIST_FILE: YES
+    TARGETED_DEVICE_FAMILY: "1"
+targets:
+  CasaSol:
+    type: application
+    platform: iOS
+    sources: [CasaSol]
+    dependencies:
+      - package: SwiftSVG
+        product: SwiftSVG
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.swiftsvg.examples.CasaSol
+        INFOPLIST_KEY_CFBundleDisplayName: Casa Sol
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UIUserInterfaceStyle: Dark
+  CasaSolUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [CasaSolUITests]
+    dependencies:
+      - target: CasaSol
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.swiftsvg.examples.CasaSolUITests
+schemes:
+  CasaSol:
+    build:
+      targets:
+        CasaSol: all
+    test:
+      targets: [CasaSolUITests]

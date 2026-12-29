@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 148 378">
+<defs><linearGradient id="clay" x2="100%" y2="0%">
+<stop offset="0%" stop-color="#ffc584"/><stop offset="100%" stop-color="#c84931"/>
+</linearGradient></defs>
+<rect id="roof" width="148" height="378" fill="url(#clay)"/>
+<path d="M9 0v378" stroke="#c84931" stroke-width="2.3"/>
+<path d="M7 0v378" stroke="#ffc584" stroke-width="1.25"/>
+<path d="M18 0v378" stroke="#c84931" stroke-width="2.3"/>
+<path d="M16 0v378" stroke="#ffc584" stroke-width="1.25"/>
+<path d="M27 0v378" stroke="#c84931" stroke-width="2.3"/>
+<path d="M25 0v378" stroke="#ffc584" stroke-width="1.25"/>
+<path d="M36 0v378" stroke="#c84931" stroke-width="2.3"/>
+<path d="M34 0v378" stroke="#ffc584" stroke-width="1.25"/>
+<path d="M45 0v378" stroke="#c84931" stroke-width="2.3"/>
+<path d="M43 0v378" stroke="#ffc584" stroke-width="1.25"/>
+<path d="M54 0v378" stroke="#c84931" stroke-width="2.3"/>
+<path d="M52 0v378" stroke="#ffc584" stroke-width="1.25"/>
+<path d="M63 0v378" stroke="#c84931" stroke-width="2.3"/>
+<path d="M61 0v378" stroke="#ffc584" stroke-width="1.25"/>
+<path d="M72 0v378" stroke="#c84931" stroke-width="2.3"/>
+<path d="M70 0v378" stroke="#ffc584" stroke-width="1.25"/>
+<path d="M81 0v378" stroke="#c84931" stroke-width="2.3"/>
+<path d="M79 0v378" stroke="#ffc584" stroke-width="1.25"/>
+<path d="M90 0v378" stroke="#c84931" stroke-width="2.3"/>
+<path d="M88 0v378" stroke="#ffc584" stroke-width="1.25"/>
+<path d="M99 0v378" stroke="#c84931" stroke-width="2.3"/>
+<path d="M97 0v378" stroke="#ffc584" stroke-width="1.25"/>
+<path d="M108 0v378" stroke="#c84931" stroke-width="2.3"/>
+<path d="M106 0v378" stroke="#ffc584" stroke-width="1.25"/>
+<path d="M117 0v378" stroke="#c84931" stroke-width="2.3"/>
+<path d="M115 0v378" stroke="#ffc584" stroke-width="1.25"/>
+<path d="M126 0v378" stroke="#c84931" stroke-width="2.3"/>
+<path d="M124 0v378" stroke="#ffc584" stroke-width="1.25"/>
+<path d="M135 0v378" stroke="#c84931" stroke-width="2.3"/>
+<path d="M133 0v378" stroke="#ffc584" stroke-width="1.25"/>
+<path d="M144 0v378" stroke="#c84931" stroke-width="2.3"/>
+<path d="M142 0v378" stroke="#ffc584" stroke-width="1.25"/>
+<path d="M2 0V378" stroke="#ffb881" stroke-width="4"/>
+<path d="M0 370H148" stroke="#743743" stroke-width="16"/>
+<path d="M0 368H148" stroke="#e35d41" stroke-width="12"/>
+<path d="M0 364H148" stroke="#ffac71" stroke-width="4"/>
+</svg>
